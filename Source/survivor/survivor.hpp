@@ -42,6 +42,8 @@ void SurvivorAlSubirNivel(Player &player);
 void SurvivorAlMorirMonstruo(Monster &monster, bool sendmsg);
 bool SurvivorPermiteBotin(const Monster &monster);
 bool SurvivorPuedeBajar();
+/** En Survivor los pisos empiezan vacíos: los monstruos llegan por oleadas. */
+bool SurvivorSinMonstruosIniciales();
 int SurvivorEscalarDano(const Player &player, const Monster &monster, int dano);
 int SurvivorPasosCaminar(const Player &player);
 void SurvivorBonosObjetos(const Player &player, int &vida, int &armadura, int &danoPct, int &resFuego, int &resRayo, int &resMagia);

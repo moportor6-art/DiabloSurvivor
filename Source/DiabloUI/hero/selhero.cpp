@@ -1,4 +1,5 @@
 #include "DiabloUI/hero/selhero.h"
+#include "survivor/survivor.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -181,11 +182,12 @@ void SelheroListSelect(size_t value)
 				continue;
 			}
 
-			if (HasAnyOf(classAttributes.classAvailabilityFlags, PlayerClassAvailabilityFlag::BardTest) && !HaveBardAssets() && !(*GetOptions().Gameplay.testBard)) {
+			// En Survivor el roster completo de Hellfire (Bardo y Bárbaro incluidos) está siempre disponible.
+			if (HasAnyOf(classAttributes.classAvailabilityFlags, PlayerClassAvailabilityFlag::BardTest) && !HaveBardAssets() && !(*GetOptions().Gameplay.testBard) && !SurvivorActivo()) {
 				continue;
 			}
 
-			if (HasAnyOf(classAttributes.classAvailabilityFlags, PlayerClassAvailabilityFlag::BarbarianTest) && !HaveBarbarianAssets() && !(*GetOptions().Gameplay.testBarbarian)) {
+			if (HasAnyOf(classAttributes.classAvailabilityFlags, PlayerClassAvailabilityFlag::BarbarianTest) && !HaveBarbarianAssets() && !(*GetOptions().Gameplay.testBarbarian) && !SurvivorActivo()) {
 				continue;
 			}
 

@@ -41,7 +41,7 @@ TEST(Survivor, GuardadoIdaYVuelta)
 	EXPECT_EQ(Guardar(), vacio);
 
 	std::string modificado = vacio;
-	modificado[1] = 3; // nivel de la primera skill
+	modificado[2] = 3; // nivel de la primera skill (el byte 1 es cuántas skills hay)
 	Cargar(modificado);
 	EXPECT_EQ(Guardar(), modificado);
 }
@@ -58,9 +58,21 @@ TEST(Survivor, DatosRotosNoRompenNada)
 	EXPECT_EQ(Guardar(), vacio);
 
 	std::string grande = vacio;
-	grande[1] = 99; // nivel imposible: se recorta a 5
+	grande[2] = 99; // nivel imposible: se recorta a 5
 	Cargar(grande);
-	EXPECT_EQ(static_cast<int>(Guardar()[1]), 5);
+	EXPECT_EQ(static_cast<int>(Guardar()[2]), 5);
+}
+
+TEST(Survivor, LeeGuardadoVersion1)
+{
+	// versión 1: 10 skills, 10 evoluciones, 8 stats, puntos, cartas, reliquias, sinergias, 25 pisos de 8 bytes, muertes, recompensas
+	std::string v1(1 + 10 + 10 + 8 + 2 + 2 + 2 + 1 + 6 + 25 * 8 + 4 + 1, '\0');
+	v1[0] = 1;
+	v1[1] = 2; // nivel 2 en la primera skill
+	Cargar(v1);
+	const std::string ahora = Guardar();
+	EXPECT_EQ(static_cast<int>(ahora[0]), 2);
+	EXPECT_EQ(static_cast<int>(ahora[2]), 2);
 }
 
 TEST(Survivor, SinModoNoHayBonos)

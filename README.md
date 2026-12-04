@@ -29,6 +29,14 @@ copia también `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` y `hfvoice.mpq`; al a
   izquierda marca cuántos te faltan; entre oleadas hay una pausa corta.
 - **Brecha**: al terminar la oleada 3 se abre un portal rojo y sale un jefe único de pisos más profundos.
   Algunas brechas traen **anomalía** (Horda, Jefe colosal o Frenesí) y dan una carta extra.
+- **Invasión**: si a los 90 s el jefe de la brecha sigue vivo, se cura, pega más fuerte y llama refuerzos.
+- **Eco del caído**: si tu héroe survivor muere (nivel 3 o más), vuelve como jefe en alguna brecha futura.
+  Al vencerlo te deja su skill propia como **Legado**, aunque sea de otra clase.
+- **Definitiva**: se carga con 50 muertes y se lanza con **E**, tocando su barra del HUD o con **L3**:
+  Furia (Guerrero), Andanada (Pícara), Lluvia arcana (Hechicero), Vendaval (Monje), Cúpula sagrada (Bardo)
+  y Terremoto (Bárbaro).
+- **Zonas**: al limpiar el piso 4, 8 y 12 se abre el atajo de Tristram a Catacumbas, Cuevas e Infierno.
+  Con Hellfire, el piso 8 abre la **Colmena** y el piso 12 la **Cripta** (pisos 17–24, también con oleadas).
 - **Flecha de objetivo**: junto a tu personaje una flecha marca a dónde ir: los enemigos lejanos durante la
   oleada, el jefe en la brecha y las **escaleras** cuando el piso queda limpio. En Tristram lleva a la catedral.
 - **Skills automáticas**: se lanzan solas al enemigo más cercano. Cada clase empieza con la suya

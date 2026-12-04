@@ -47,6 +47,8 @@
 #include "tables/monstdat.h"
 #include "tables/spelldat.h"
 #include "tables/textdat.h"
+#include "utils/file_util.h"
+#include "utils/paths.h"
 #include "utils/str_cat.hpp"
 
 namespace devilution {
@@ -268,6 +270,77 @@ int descansoOleada = 0; // pausa entre oleadas (no se guarda)
 Point ultimaPosicion {};
 int ticksQuieto = 0;
 
+// Definitiva (de Brechas): se carga matando y se lanza con E, tocando su botón o con L3.
+constexpr int CargaDefinitiva = 50;
+int cargaDefinitiva = 0;
+int furiaTicks = 0;      // Furia del Guerrero / Bárbaro
+int vendavalPulsos = 0;  // Vendaval del Monje
+int tickPulso = 0;
+
+// Brecha en curso (no se guarda)
+constexpr int TicksInvasion = 90 * TicksPorSegundo;
+int ticksBrecha = 0;
+bool invadida = false;
+bool brechaEco = false;
+int legadoPendiente = -1;
+
+// Eco del caído: tu último héroe muerto en Survivor vuelve como jefe de una brecha.
+struct Eco {
+	bool hay = false;
+	uint8_t clase = 0;
+	uint8_t nivel = 0;
+	std::string nombre;
+};
+Eco eco;
+bool ecoLeido = false;
+bool ecoRegistrado = false;
+
+std::string RutaEco()
+{
+	return StrCat(paths::PrefPath(), "survivor_eco.txt");
+}
+
+const Eco &LeerEco()
+{
+	if (ecoLeido)
+		return eco;
+	ecoLeido = true;
+	eco = {};
+	FILE *f = OpenFile(RutaEco().c_str(), "rb");
+	if (f == nullptr)
+		return eco;
+	int clase = 0;
+	int nivel = 0;
+	char nombre[64] = {};
+	if (std::fscanf(f, "%d %d %63s", &clase, &nivel, nombre) == 3 && clase >= 0 && clase < 6 && nivel > 0 && nivel <= 50) {
+		eco.hay = true;
+		eco.clase = static_cast<uint8_t>(clase);
+		eco.nivel = static_cast<uint8_t>(nivel);
+		eco.nombre = nombre;
+	}
+	std::fclose(f);
+	return eco;
+}
+
+void GuardarEco(const Player &player)
+{
+	FILE *f = OpenFile(RutaEco().c_str(), "wb");
+	if (f == nullptr)
+		return;
+	std::string nombre = player._pName;
+	std::replace(nombre.begin(), nombre.end(), ' ', '_');
+	std::fprintf(f, "%d %d %s\n", static_cast<int>(player._pClass), player.getCharacterLevel(), nombre.c_str());
+	std::fclose(f);
+	ecoLeido = false;
+}
+
+void BorrarEco()
+{
+	RemoveFile(RutaEco().c_str());
+	eco = {};
+	ecoLeido = true;
+}
+
 void Mensaje(std::string_view texto, UiFlags color = UiFlags::ColorWhitegold)
 {
 	EventPlrMsg(texto, color);
@@ -276,7 +349,7 @@ void Mensaje(std::string_view texto, UiFlags color = UiFlags::ColorWhitegold)
 // ─────────────────────────── Ventanas ───────────────────────────
 
 enum class Ventana : uint8_t { Ninguna, Cartas, Stats, Recompensa };
-enum class TipoCarta : uint8_t { NuevaSkill, SubirSkill, Evolucion, Sinergia, Reliquia, Curacion };
+enum class TipoCarta : uint8_t { NuevaSkill, SubirSkill, Evolucion, Sinergia, Reliquia, Curacion, Legado };
 
 struct Carta {
 	TipoCarta tipo;
@@ -526,6 +599,87 @@ void AutoAtaque(const Player &player)
 	NetSendCmdParam1(true, arco ? CMD_RATTACKID : CMD_ATTACKID, static_cast<uint16_t>(objetivo->getId()));
 }
 
+std::vector<Monster *> EnRadio(Point centro, int radio)
+{
+	std::vector<Monster *> lista;
+	for (size_t i = 0; i < ActiveMonsterCount; i++) {
+		Monster &m = Monsters[ActiveMonsters[i]];
+		if (MonstruoValido(m) && Distancia(centro, m.position.tile) <= radio)
+			lista.push_back(&m);
+	}
+	return lista;
+}
+
+const char *NombreDefinitiva(HeroClass clase)
+{
+	switch (clase) {
+	case HeroClass::Warrior: return "Furia";
+	case HeroClass::Rogue: return "Andanada";
+	case HeroClass::Sorcerer: return "Lluvia arcana";
+	case HeroClass::Monk: return "Vendaval";
+	case HeroClass::Bard: return "Cúpula sagrada";
+	case HeroClass::Barbarian: return "Terremoto";
+	default: return "Definitiva";
+	}
+}
+
+bool LanzarDefinitiva(Player &player)
+{
+	if (cargaDefinitiva < CargaDefinitiva || leveltype == DTYPE_TOWN || player.hasNoLife())
+		return false;
+	cargaDefinitiva = 0;
+	const Point yo = player.position.tile;
+	switch (player._pClass) {
+	case HeroClass::Warrior:
+		furiaTicks = 8 * TicksPorSegundo; // 8 s girando con el arma
+		break;
+	case HeroClass::Rogue:
+		for (int vuelta = 0; vuelta < 2; vuelta++)
+			for (int d = 0; d < 8; d++) {
+				const Direction dir = static_cast<Direction>(d);
+				AddMissile(yo, Desplazar(yo, dir, 6), dir, MissileID::Arrow, TARGET_MONSTERS, player, 0, 0);
+				AddMissile(yo, Desplazar(Desplazar(yo, dir, 6), Right(dir), 3), dir, MissileID::Arrow, TARGET_MONSTERS, player, 0, 0);
+			}
+		break;
+	case HeroClass::Sorcerer:
+		LanzarHechizo(player, SpellID::Apocalypse, yo, yo, 15);
+		LanzarHechizo(player, SpellID::Nova, yo, yo, 15);
+		break;
+	case HeroClass::Monk:
+		vendavalPulsos = 3;
+		tickPulso = 0;
+		break;
+	case HeroClass::Bard:
+		CurarPct(player, 60);
+		for (Monster *m : EnRadio(yo, 5))
+			GolpeFisico(player, *m, 120);
+		break;
+	default: // Bárbaro
+		for (Monster *m : EnRadio(yo, 6))
+			GolpeFisico(player, *m, 250);
+		break;
+	}
+	PlaySFX(SfxID::QuestDone);
+	Mensaje(StrCat("¡", NombreDefinitiva(player._pClass), "!"), UiFlags::ColorOrange);
+	return true;
+}
+
+void ProcesarDefinitiva(Player &player)
+{
+	if (furiaTicks > 0 && --furiaTicks % 5 == 0) {
+		for (Monster *m : EnRadio(player.position.tile, 2))
+			GolpeFisico(player, *m, 150);
+		PlaySFX(SfxID::Swing);
+	}
+	if (vendavalPulsos > 0 && ++tickPulso >= 6) {
+		tickPulso = 0;
+		vendavalPulsos--;
+		for (Monster *m : EnRadio(player.position.tile, 4))
+			GolpeFisico(player, *m, 120);
+		PlaySFX(SfxID::Swing2);
+	}
+}
+
 // ─────────────────────────── Oleadas y brechas ───────────────────────────
 
 int TopeMonstruos()
@@ -621,9 +775,14 @@ void AbrirBrecha(Player &player, Piso &piso)
 		return; // sin hueco libre: se vuelve a intentar en el siguiente tick
 	piso.estado = BrechaAbierta;
 	piso.anomalia = currlevel >= 2 && Rnd(100) < 40 ? static_cast<uint8_t>(1 + Rnd(3)) : SinAnomalia;
+	ticksBrecha = 0;
+	invadida = false;
+	brechaEco = LeerEco().hay && eco.nivel >= 3 && Rnd(100) < 35;
+	if (brechaEco)
+		piso.anomalia = SinAnomalia;
 
 	Monster *jefe = nullptr;
-	if (piso.jefe >= 0)
+	if (piso.jefe >= 0 && !brechaEco)
 		jefe = SurvivorColocarUnico(static_cast<UniqueMonsterType>(piso.jefe), *pos);
 	if (jefe == nullptr) {
 		// Sin único disponible: el monstruo más fuerte del piso sale como campeón.
@@ -634,7 +793,7 @@ void AbrirBrecha(Player &player, Piso &piso)
 			});
 			jefe = AddMonster(*pos, Direction::South, tipo, true);
 			if (jefe != nullptr) {
-				jefe->maxHitPoints = jefe->maxHitPoints * (6 + currlevel / 2);
+				jefe->maxHitPoints = jefe->maxHitPoints * (6 + currlevel / 2 + (brechaEco ? eco.nivel / 4 : 0));
 				jefe->hitPoints = jefe->maxHitPoints;
 				jefe->minDamage = static_cast<uint8_t>(std::min(255, jefe->minDamage * 2));
 				jefe->maxDamage = static_cast<uint8_t>(std::min(255, jefe->maxDamage * 2));
@@ -658,7 +817,8 @@ void AbrirBrecha(Player &player, Piso &piso)
 	jefeMonstruo = static_cast<int>(jefe->getId());
 	AddMissile(*pos, *pos, Direction::South, MissileID::RedPortal, TARGET_MONSTERS, player, 0, 0); // portal visual: se apaga solo
 	PlaySFX(SfxID::SpellPortal);
-	std::string texto = StrCat("¡Se abrió una brecha! Sale ", jefe->name());
+	std::string texto = brechaEco ? StrCat("¡Una brecha! Sale el eco de ", eco.nombre, " (Nv ", eco.nivel, ")")
+	                              : StrCat("¡Se abrió una brecha! Sale ", jefe->name());
 	if (piso.anomalia != SinAnomalia)
 		StrAppend(texto, " (anomalía: ", NombreAnomalia[piso.anomalia], ")");
 	Mensaje(texto, UiFlags::ColorRed);
@@ -676,7 +836,7 @@ void PrepararCartasNivel(const Player &player)
 {
 	std::vector<Carta> pool;
 	for (int s = 0; s < NumSkillsDef; s++) {
-		if (!SkillPermitida(s, player))
+		if (E.nivel[s] == 0 && !SkillPermitida(s, player))
 			continue;
 		if (E.nivel[s] > 0 && E.nivel[s] < 5)
 			pool.push_back({ TipoCarta::SubirSkill, static_cast<uint8_t>(s), 0 });
@@ -719,6 +879,8 @@ void PrepararRecompensa(int cuantas)
 	Barajar(rel);
 
 	cartas.clear();
+	if (legadoPendiente >= 0)
+		cartas.push_back({ TipoCarta::Legado, static_cast<uint8_t>(legadoPendiente), 0 });
 	// Como en Brechas: si hay evolución lista sale primero, luego una sinergia y el resto reliquias.
 	if (!evo.empty())
 		cartas.push_back(evo[0]);
@@ -758,6 +920,8 @@ std::string TituloCarta(const Carta &c)
 		return NombreSinergia(c.a, c.b);
 	case TipoCarta::Reliquia:
 		return Reliquias[c.a].nombre;
+	case TipoCarta::Legado:
+		return StrCat("Legado: ", Skills[c.a].nombre);
 	default:
 		return "Respiro";
 	}
@@ -776,6 +940,8 @@ std::string TipoTexto(const Carta &c)
 		return "Sinergia";
 	case TipoCarta::Reliquia:
 		return "Reliquia";
+	case TipoCarta::Legado:
+		return "Eco del caído";
 	default:
 		return "Curación";
 	}
@@ -794,6 +960,8 @@ std::string DescCarta(const Carta &c)
 		return StrCat(Skills[c.a].nombre, " + ", Skills[c.b].nombre, ": las dos esperan menos y cada 4 s atacan juntas.");
 	case TipoCarta::Reliquia:
 		return Reliquias[c.a].desc;
+	case TipoCarta::Legado:
+		return StrCat("Tu héroe caído te deja su skill propia (", Skills[c.a].desc, ")");
 	default:
 		return "Te cura por completo.";
 	}
@@ -828,6 +996,12 @@ void AplicarCarta(Player &player, const Carta &c)
 		if (c.a == Corazon)
 			player.RestoreFullLife();
 		break;
+	case TipoCarta::Legado:
+		if (E.nivel[c.a] > 0 || NumSkills() < MaxSkills)
+			E.nivel[c.a] = std::min<uint8_t>(5, E.nivel[c.a] + 1);
+		else
+			player.RestoreFullLife();
+		break;
 	default:
 		player.RestoreFullLife();
 		break;
@@ -859,9 +1033,10 @@ void Elegir(int i)
 		return;
 	Player &player = *MyPlayer;
 	AplicarCarta(player, cartas[i]);
-	if (ventana == Ventana::Recompensa)
+	if (ventana == Ventana::Recompensa) {
 		E.recompensas--;
-	else
+		legadoPendiente = -1;
+	} else
 		E.cartas--;
 	AbrirSiguienteVentana(player);
 }
@@ -900,6 +1075,7 @@ void Texto(const Surface &out, std::string_view t, int x, int y, int w, UiFlags 
 }
 
 Rectangle BotonSurvivor;
+Rectangle BotonDefinitiva;
 std::vector<Rectangle> zonasCartas;
 std::vector<Rectangle> zonasStats;
 Rectangle zonaListo;
@@ -1219,6 +1395,9 @@ void SurvivorAlEntrarNivel()
 	jefeMonstruo = -1;
 	esperaOleada = 3 * TicksPorSegundo;
 	descansoOleada = 0;
+	furiaTicks = 0;
+	vendavalPulsos = 0;
+	ecoRegistrado = false;
 	if (!SurvivorActivo())
 		return;
 	IniciarSiHaceFalta(*MyPlayer);
@@ -1244,6 +1423,10 @@ void SurvivorAlEntrarNivel()
 
 void SurvivorTick()
 {
+	if (SurvivorActivo() && MyPlayer != nullptr && MyPlayerIsDead && !ecoRegistrado && MyPlayer->getCharacterLevel() >= 3) {
+		GuardarEco(*MyPlayer); // tu héroe caído volverá como eco en una brecha
+		ecoRegistrado = true;
+	}
 	if (!SurvivorActivo() || MyPlayer == nullptr || ventana != Ventana::Ninguna)
 		return;
 	Player &player = *MyPlayer;
@@ -1281,6 +1464,7 @@ void SurvivorTick()
 	}
 
 	AutoAtaque(player);
+	ProcesarDefinitiva(player);
 
 	Piso *piso = PisoActual();
 	if (piso == nullptr)
@@ -1298,11 +1482,13 @@ void SurvivorTick()
 				Mensaje(StrCat("¡Oleada ", piso->oleada + 1, " de ", OleadasPorPiso, "!"), UiFlags::ColorRed);
 			return;
 		}
+		if (piso->oleada >= OleadasPorPiso) {
+			AbrirBrecha(player, *piso); // si no hay hueco libre se reintenta en el siguiente tick
+			return;
+		}
 		if (piso->muertesOleada >= MetaOleada(piso->oleada)) {
 			piso->muertesOleada = 0;
-			if (++piso->oleada >= OleadasPorPiso) {
-				AbrirBrecha(player, *piso);
-			} else {
+			if (++piso->oleada < OleadasPorPiso) {
 				descansoOleada = 4 * TicksPorSegundo;
 				Mensaje("Oleada superada. Respira...", UiFlags::ColorGold);
 			}
@@ -1314,9 +1500,28 @@ void SurvivorTick()
 			piso->estado = PisoLimpio;
 			jefeMonstruo = -1;
 			E.recompensas++;
+			if (brechaEco) {
+				legadoPendiente = SkillPropia(static_cast<HeroClass>(eco.clase));
+				BorrarEco();
+				brechaEco = false;
+			}
 			Mensaje("Brecha cerrada. Las escaleras se abren.", UiFlags::ColorGold);
+			if (gbIsHellfire && currlevel == 8)
+				Mensaje("¡La Colmena se abrió en Tristram!", UiFlags::ColorOrange);
+			else if (gbIsHellfire && currlevel == 12)
+				Mensaje("¡La Cripta se abrió en Tristram!", UiFlags::ColorOrange);
 			AbrirSiguienteVentana(player);
 			return;
+		}
+		// Invasión (de Brechas): si tardas demasiado, el jefe llama refuerzos y se enfurece.
+		if (++ticksBrecha == TicksInvasion && !invadida) {
+			invadida = true;
+			piso->anomalia = Horda;
+			Monster &j = Monsters[jefeMonstruo];
+			j.hitPoints = j.maxHitPoints;
+			j.minDamage = static_cast<uint8_t>(std::min(255, j.minDamage * 3 / 2));
+			j.maxDamage = static_cast<uint8_t>(std::min(255, j.maxDamage * 3 / 2));
+			Mensaje("¡Invasión! El jefe se cura y llama refuerzos.", UiFlags::ColorRed);
 		}
 	}
 
@@ -1385,6 +1590,8 @@ void SurvivorAlMorirMonstruo(Monster &monster, bool sendmsg)
 	if (!SurvivorActivo() || monster.isPlayerMinion())
 		return;
 	E.muertes++;
+	if (cargaDefinitiva < CargaDefinitiva && ++cargaDefinitiva == CargaDefinitiva)
+		Mensaje(StrCat("¡", NombreDefinitiva(MyPlayer->_pClass), " lista! Pulsa E o toca su botón."), UiFlags::ColorOrange);
 	if (Piso *piso = PisoActual(); piso != nullptr && piso->estado == Sobreviviendo && descansoOleada == 0)
 		piso->muertesOleada++;
 	Player &player = *MyPlayer;
@@ -1403,6 +1610,26 @@ bool SurvivorPermiteBotin(const Monster &monster)
 	if (!SurvivorActivo() || id >= deOleada.size() || !deOleada.test(id))
 		return true;
 	return Rnd(100) < 25;
+}
+
+bool SurvivorDefinitiva()
+{
+	return SurvivorActivo() && ventana == Ventana::Ninguna && MyPlayer != nullptr && LanzarDefinitiva(*MyPlayer);
+}
+
+bool SurvivorZonaAbierta(int tipoDungeon)
+{
+	if (!SurvivorActivo())
+		return false;
+	// Al limpiar el último piso de cada zona se abre su atajo en Tristram (y en Hellfire la Colmena y la Cripta).
+	switch (static_cast<dungeon_type>(tipoDungeon)) {
+	case DTYPE_CATACOMBS: return E.pisos[4].estado == PisoLimpio;
+	case DTYPE_CAVES: return E.pisos[8].estado == PisoLimpio;
+	case DTYPE_HELL: return E.pisos[12].estado == PisoLimpio;
+	case DTYPE_NEST: return gbIsHellfire && E.pisos[8].estado == PisoLimpio;
+	case DTYPE_CRYPT: return gbIsHellfire && E.pisos[12].estado == PisoLimpio;
+	default: return false;
+	}
 }
 
 bool SurvivorSinMonstruosIniciales()
@@ -1489,7 +1716,9 @@ void SurvivorDibujarHUD(const Surface &out)
 	} else if (piso->estado == BrechaAbierta) {
 		linea1 = "¡Brecha! Vence al jefe";
 		if (jefeMonstruo >= 0)
-			linea1 = StrCat("¡Brecha! Vence a ", Monsters[jefeMonstruo].name());
+			linea1 = StrCat("¡Brecha! Vence a ", brechaEco ? StrCat("el eco de ", eco.nombre) : std::string(Monsters[jefeMonstruo].name()));
+		if (!invadida && jefeMonstruo >= 0)
+			StrAppend(linea1, " · ", (TicksInvasion - ticksBrecha) / TicksPorSegundo, " s");
 		if (piso->anomalia != SinAnomalia)
 			StrAppend(linea1, " (", NombreAnomalia[piso->anomalia], ")");
 		color = UiFlags::ColorRed;
@@ -1498,7 +1727,7 @@ void SurvivorDibujarHUD(const Surface &out)
 		color = UiFlags::ColorGold;
 	}
 	const int ancho = 250;
-	DrawHalfTransparentRectTo(out, 4, 4, ancho, 48);
+	DrawHalfTransparentRectTo(out, 4, 4, ancho, 62);
 	Texto(out, linea1, 10, 8, ancho - 12, color);
 	if (progreso >= 0) {
 		// Barra de la oleada
@@ -1511,6 +1740,12 @@ void SurvivorDibujarHUD(const Surface &out)
 	BotonSurvivor = { { 10, 36 }, { ancho - 12, 13 } };
 	Texto(out, E.puntos > 0 ? StrCat("[V] Estadísticas · ", E.puntos, " puntos") : std::string("[V] Estadísticas"), 10, 36, ancho - 12,
 	    E.puntos > 0 ? UiFlags::ColorGold : UiFlags::ColorBlue);
+	// Definitiva
+	BotonDefinitiva = { { 10, 50 }, { ancho - 12, 13 } };
+	const bool lista = cargaDefinitiva >= CargaDefinitiva;
+	FillRect(out, 10, 52, 100, 8, PAL16_GRAY + 12);
+	FillRect(out, 10, 52, 100 * cargaDefinitiva / CargaDefinitiva, 8, lista ? PAL8_YELLOW : PAL8_BLUE + 2);
+	Texto(out, StrCat("[E] ", NombreDefinitiva(player._pClass), lista ? " ¡lista!" : ""), 116, 49, ancho - 122, lista ? UiFlags::ColorOrange : UiFlags::ColorWhite);
 
 	// Skills arriba a la derecha
 	int y = 8;
@@ -1566,6 +1801,8 @@ bool SurvivorUIClick(Point posicion)
 			seleccion = 0;
 			return true;
 		}
+		if (Dentro(BotonDefinitiva, posicion))
+			return LanzarDefinitiva(*MyPlayer) || leveltype != DTYPE_TOWN;
 		return false;
 	}
 	if (ventana == Ventana::Stats) {
@@ -1619,6 +1856,8 @@ bool SurvivorUITecla(int tecla)
 			seleccion = 0;
 			return true;
 		}
+		if (tecla == SDLK_E)
+			return LanzarDefinitiva(*MyPlayer);
 		return false;
 	}
 	switch (tecla) {

@@ -87,6 +87,8 @@ bool IsWarpOpen(dungeon_type type)
 
 	const Player &myPlayer = *MyPlayer;
 
+	if (SurvivorZonaAbierta(static_cast<int>(type)))
+		return true;
 	if (type == DTYPE_CATACOMBS && (myPlayer.pTownWarps & 1) != 0)
 		return true;
 	if (type == DTYPE_CAVES && (myPlayer.pTownWarps & 2) != 0)

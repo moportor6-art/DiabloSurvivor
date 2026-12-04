@@ -774,6 +774,9 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 	}
 	if (event.type == SDL_EVENT_KEY_DOWN && !IsChatActive() && SurvivorUITecla(static_cast<int>(SDLC_EventKey(event))))
 		return;
+	for (const ControllerButtonEvent ctrlEvent : ctrlEvents)
+		if (!ctrlEvent.up && ctrlEvent.button == ControllerButton_BUTTON_LEFTSTICK && SurvivorDefinitiva())
+			return;
 	if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && SurvivorUIClick({ SDLC_EventButtonIntX(event), SDLC_EventButtonIntY(event) }))
 		return;
 	for (const ControllerButtonEvent ctrlEvent : ctrlEvents) {

@@ -44,6 +44,10 @@ bool SurvivorPermiteBotin(const Monster &monster);
 bool SurvivorPuedeBajar();
 /** En Survivor los pisos empiezan vacíos: los monstruos llegan por oleadas. */
 bool SurvivorSinMonstruosIniciales();
+/** Lanza la definitiva de la clase si está cargada (E, botón del HUD o L3). */
+bool SurvivorDefinitiva();
+/** Atajos de Tristram y zonas de Hellfire (Colmena, Cripta) que abre el progreso survivor. */
+bool SurvivorZonaAbierta(int tipoDungeon);
 int SurvivorEscalarDano(const Player &player, const Monster &monster, int dano);
 int SurvivorPasosCaminar(const Player &player);
 void SurvivorBonosObjetos(const Player &player, int &vida, int &armadura, int &danoPct, int &resFuego, int &resRayo, int &resMagia);

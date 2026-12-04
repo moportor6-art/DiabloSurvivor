@@ -1,0 +1,1430 @@
+/**
+ * @file survivor/survivor.cpp
+ *
+ * Modo Survivor: todo vive aquí para no tocar más de lo necesario el motor de DevilutionX.
+ * Los ganchos del motor (diablo.cpp, items.cpp, missiles.cpp, monster.cpp, player.cpp, pfile.cpp,
+ * trigs.cpp, scrollrt.cpp) llaman a estas funciones solo cuando SurvivorActivo() es verdadero.
+ */
+#include "survivor/survivor.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <bitset>
+#include <cstring>
+#include <random>
+#include <string_view>
+#include <vector>
+
+#ifdef USE_SDL3
+#include <SDL3/SDL_keycode.h>
+#else
+#include <SDL.h>
+#endif
+
+#include "utils/sdl_compat.h"
+
+#include "control/control.hpp"
+#include "diablo.h"
+#include "effects.h"
+#include "engine/backbuffer_state.hpp"
+#include "engine/point.hpp"
+#include "engine/random.hpp"
+#include "engine/render/primitive_render.hpp"
+#include "engine/render/text_render.hpp"
+#include "game_mode.hpp"
+#include "items.h"
+#include "levels/gendung.h"
+#include "missiles.h"
+#include "monster.h"
+#include "multi.h"
+#include "player.h"
+#include "plrmsg.h"
+#include "spells.h"
+#include "tables/monstdat.h"
+#include "tables/spelldat.h"
+#include "tables/textdat.h"
+#include "utils/str_cat.hpp"
+
+namespace devilution {
+
+bool SurvivorModoElegido = false;
+
+namespace {
+
+constexpr int TicksPorSegundo = 20;
+constexpr int MaxSkills = 6;
+constexpr int MaxSinergias = 3;
+constexpr int MaxPisos = 25;
+constexpr uint8_t VersionGuardado = 1;
+
+// ─────────────────────────── Estadísticas survivor ───────────────────────────
+
+enum Stat : uint8_t { Poder, Vida, Recarga, Alcance, Proyectiles, Velocidad, Armadura, Suerte, NumStats };
+
+struct StatDef {
+	const char *nombre;
+	const char *efecto;
+	uint8_t max;
+};
+
+constexpr std::array<StatDef, NumStats> Stats { {
+	{ "Poder", "+5% de daño en skills y ataques", 30 },
+	{ "Vida", "+8 de vida máxima y regeneración", 30 },
+	{ "Recarga", "-4% de espera entre skills", 12 },
+	{ "Alcance", "Las skills buscan enemigos más lejos", 8 },
+	{ "Proyectiles", "+1 proyectil cada 3 puntos", 12 },
+	{ "Velocidad", "Caminas más rápido", 4 },
+	{ "Armadura", "+3 de armadura y +2% de resistencias", 25 },
+	{ "Suerte", "+2% de objeto extra al matar", 20 },
+} };
+
+// ─────────────────────────── Skills ───────────────────────────
+
+enum Elem : uint8_t { Fuego, Rayo, Sombra, Fisico };
+
+enum class Patron : uint8_t {
+	Objetivo,  // al enemigo más cercano
+	Abanico,   // varios proyectiles abiertos hacia el objetivo
+	Cruz,      // a 4 u 8 direcciones
+	Propio,    // sale del jugador (nova, apocalipsis)
+	Suelo,     // aparece en el suelo junto al objetivo (muro, guardián)
+	Cuerpo,    // golpe físico alrededor del jugador
+};
+
+struct SkillDef {
+	const char *nombre;
+	const char *evo;
+	const char *desc;
+	const char *descEvo;
+	SpellID hechizo;
+	SpellID hechizoEvo;
+	int espera; // en ticks
+	Elem elem;
+	Patron patron;
+	Stat requisitoEvo;
+	int8_t claseExclusiva; // -1: cualquiera
+};
+
+enum SkillId : uint8_t { Saeta, RayoCargado, Relampago, Ola, Muro, NovaSk, Guardian, Espiritu, Flechas, Torbellino, NumSkillsDef };
+
+const std::array<SkillDef, NumSkillsDef> Skills { {
+	{ "Saeta de fuego", "Bola de fuego", "Dispara saetas de fuego al enemigo más cercano.", "Lanza bolas de fuego que explotan.", SpellID::Firebolt, SpellID::Fireball, 24, Fuego, Patron::Abanico, Poder, -1 },
+	{ "Rayo cargado", "Cadena de rayos", "Chispas eléctricas que rebotan por el suelo.", "Rayos que saltan entre enemigos.", SpellID::ChargedBolt, SpellID::ChainLightning, 30, Rayo, Patron::Objetivo, Recarga, -1 },
+	{ "Relámpago", "Tempestad", "Un relámpago recto que atraviesa enemigos.", "Relámpagos en 8 direcciones.", SpellID::Lightning, SpellID::Lightning, 40, Rayo, Patron::Objetivo, Alcance, -1 },
+	{ "Ola de llamas", "Mar de llamas", "Una ola de fuego avanza hacia el enemigo.", "Olas de fuego en 4 direcciones.", SpellID::FlameWave, SpellID::FlameWave, 60, Fuego, Patron::Objetivo, Vida, -1 },
+	{ "Muro de fuego", "Cruz ígnea", "Levanta un muro de fuego entre tú y la horda.", "Dos muros de fuego en cruz.", SpellID::FireWall, SpellID::FireWall, 100, Fuego, Patron::Suelo, Armadura, -1 },
+	{ "Nova", "Apocalipsis", "Un anillo de rayos sale de ti.", "Fuego del infierno sobre todo lo que ves.", SpellID::Nova, SpellID::Apocalypse, 90, Rayo, Patron::Propio, Poder, -1 },
+	{ "Guardián", "Guardianes", "Invoca una cabeza de fuego que dispara sola.", "Invoca tres guardianes.", SpellID::Guardian, SpellID::Guardian, 140, Fuego, Patron::Suelo, Suerte, -1 },
+	{ "Espíritu óseo", "Legión ósea", "Un espíritu persigue y arranca vida al enemigo.", "Tres espíritus a la vez.", SpellID::BoneSpirit, SpellID::BoneSpirit, 80, Sombra, Patron::Objetivo, Proyectiles, -1 },
+	{ "Flechas", "Lluvia de flechas", "Flechas automáticas con el daño de tu arma.", "Flechas en 8 direcciones.", SpellID::Null, SpellID::Null, 18, Fisico, Patron::Abanico, Velocidad, static_cast<int8_t>(HeroClass::Rogue) },
+	{ "Torbellino", "Tormenta de acero", "Giras golpeando con tu arma a los que te rodean.", "Más radio y doble golpe.", SpellID::Null, SpellID::Null, 22, Fisico, Patron::Cuerpo, Vida, static_cast<int8_t>(HeroClass::Warrior) },
+} };
+
+// ─────────────────────────── Reliquias (de Brechas Survivor) ───────────────────────────
+
+enum Reliquia : uint8_t { Corazon, OjoVacio, RelojRoto, Caliz, Corona, Prisma, OjoHalcon, Ancla, Espejo, NumReliquias };
+
+struct ReliquiaDef {
+	const char *nombre;
+	const char *desc;
+};
+
+constexpr std::array<ReliquiaDef, NumReliquias> Reliquias { {
+	{ "Corazón de brecha", "+40 de vida máxima y te cura por completo." },
+	{ "Ojo del vacío", "-15% de espera en todas las skills." },
+	{ "Reloj roto", "Las brechas se abren un 30% antes." },
+	{ "Cáliz de sangre", "Cada 15 muertes recuperas el 8% de la vida." },
+	{ "Corona del errante", "+1 nivel a todas tus skills." },
+	{ "Prisma", "+1 proyectil en todas las skills." },
+	{ "Ojo de halcón", "Las skills buscan enemigos 3 casillas más lejos." },
+	{ "Ancla", "+15 de armadura y +10% de resistencias." },
+	{ "Espejo", "Los jefes reciben un 25% más de daño." },
+} };
+
+// ─────────────────────────── Anomalías de brecha ───────────────────────────
+
+enum Anomalia : uint8_t { SinAnomalia, Horda, Colosal, Frenesi };
+constexpr std::array<const char *, 4> NombreAnomalia { "", "Horda", "Jefe colosal", "Frenesí" };
+
+// ─────────────────────────── Estado ───────────────────────────
+
+struct Sinergia {
+	uint8_t a;
+	uint8_t b;
+};
+
+enum EstadoPiso : uint8_t { Sobreviviendo, BrechaAbierta, PisoLimpio };
+
+struct Piso {
+	uint32_t ticks = 0;
+	uint8_t estado = Sobreviviendo;
+	uint8_t anomalia = SinAnomalia;
+	int16_t jefe = -1; // UniqueMonsterType del jefe de brecha, -1 si es un campeón sin nombre
+};
+
+struct Estado {
+	std::array<uint8_t, NumSkillsDef> nivel {};
+	std::array<bool, NumSkillsDef> evo {};
+	std::array<uint8_t, NumStats> stat {};
+	uint16_t puntos = 0;
+	uint16_t cartas = 0;
+	uint16_t reliquias = 0;
+	std::array<Sinergia, MaxSinergias> sinergias {};
+	uint8_t numSinergias = 0;
+	std::array<Piso, MaxPisos> pisos {};
+	uint32_t muertes = 0;
+	uint8_t recompensas = 0; // recompensas de brecha pendientes
+	bool iniciado = false;
+};
+
+Estado E;
+
+// Estado de la partida que no se guarda
+std::array<int, NumSkillsDef> esperaSkill {};
+int esperaSinergia = 0;
+int esperaOleada = 0;
+int tickCaza = 0;
+int contadorCaliz = 0;
+int tickRegen = 0;
+std::bitset<MaxMonsters> deOleada;
+int jefeMonstruo = -1;
+std::minstd_rand rng { 0x5eed };
+
+int Rnd(int n)
+{
+	return n <= 0 ? 0 : static_cast<int>(rng() % static_cast<unsigned>(n));
+}
+
+bool TieneReliquia(Reliquia r)
+{
+	return (E.reliquias & (1 << r)) != 0;
+}
+
+int NumSkills()
+{
+	int n = 0;
+	for (uint8_t l : E.nivel)
+		n += l > 0 ? 1 : 0;
+	return n;
+}
+
+int8_t SkillPropia(HeroClass clase)
+{
+	switch (clase) {
+	case HeroClass::Warrior:
+	case HeroClass::Barbarian:
+	case HeroClass::Monk:
+		return Torbellino;
+	case HeroClass::Rogue:
+	case HeroClass::Bard:
+		return Flechas;
+	default:
+		return Saeta;
+	}
+}
+
+bool SkillPermitida(int s, const Player &player)
+{
+	const int8_t ex = Skills[s].claseExclusiva;
+	return ex < 0 || SkillPropia(player._pClass) == s;
+}
+
+Piso *PisoActual()
+{
+	if (leveltype == DTYPE_TOWN || setlevel || currlevel >= MaxPisos)
+		return nullptr;
+	return &E.pisos[currlevel];
+}
+
+int DuracionPiso()
+{
+	int segundos = 150; // 2:30 como en Brechas
+	if (TieneReliquia(RelojRoto))
+		segundos = segundos * 7 / 10;
+	return segundos * TicksPorSegundo;
+}
+
+void Mensaje(std::string_view texto, UiFlags color = UiFlags::ColorWhitegold)
+{
+	EventPlrMsg(texto, color);
+}
+
+// ─────────────────────────── Ventanas ───────────────────────────
+
+enum class Ventana : uint8_t { Ninguna, Cartas, Stats, Recompensa };
+enum class TipoCarta : uint8_t { NuevaSkill, SubirSkill, Evolucion, Sinergia, Reliquia, Curacion };
+
+struct Carta {
+	TipoCarta tipo;
+	uint8_t a;
+	uint8_t b;
+};
+
+Ventana ventana = Ventana::Ninguna;
+std::vector<Carta> cartas;
+int seleccion = 0;
+
+// ─────────────────────────── Utilidades de combate ───────────────────────────
+
+bool MonstruoValido(const Monster &m)
+{
+	return !m.isPlayerMinion() && m.hitPoints > 0 && m.mode != MonsterMode::Death && (m.flags & MFLAG_HIDDEN) == 0 && m.isPossibleToHit()
+	    && m.talkMsg == TEXT_NONE && m.position.tile != GolemHoldingCell;
+}
+
+int Distancia(Point a, Point b)
+{
+	return std::max(std::abs(a.x - b.x), std::abs(a.y - b.y));
+}
+
+int AlcanceSkills()
+{
+	return 7 + E.stat[Alcance] + (TieneReliquia(OjoHalcon) ? 3 : 0);
+}
+
+Monster *MasCercano(Point desde, int radio)
+{
+	Monster *mejor = nullptr;
+	int dist = radio + 1;
+	for (size_t i = 0; i < ActiveMonsterCount; i++) {
+		Monster &m = Monsters[ActiveMonsters[i]];
+		if (!MonstruoValido(m))
+			continue;
+		const int d = Distancia(desde, m.position.tile);
+		if (d < dist && LineClearMissile(desde, m.position.tile)) {
+			dist = d;
+			mejor = &m;
+		}
+	}
+	return mejor;
+}
+
+int NivelHechizo(int s)
+{
+	int lvl = E.nivel[s] * 2 + (E.evo[s] ? 4 : 0) + currlevel / 3 + (TieneReliquia(Corona) ? 2 : 0);
+	return std::clamp(lvl, 1, 15);
+}
+
+int ProyectilesExtra()
+{
+	return E.stat[Proyectiles] / 3 + (TieneReliquia(Prisma) ? 1 : 0);
+}
+
+int EsperaDe(int s)
+{
+	int pct = 100 - 4 * E.stat[Recarga] - 6 * (E.nivel[s] - 1) - (TieneReliquia(OjoVacio) ? 15 : 0);
+	for (int i = 0; i < E.numSinergias; i++)
+		if (E.sinergias[i].a == s || E.sinergias[i].b == s)
+			pct -= 15;
+	pct = std::max(pct, 35);
+	return std::max(6, Skills[s].espera * pct / 100);
+}
+
+void LanzarHechizo(Player &player, SpellID spell, Point src, Point dst, int lvl)
+{
+	const Direction dir = src == dst ? player._pdir : GetDirection(src, dst);
+	const SpellData &data = GetSpellData(spell);
+	for (MissileID m : data.sMissiles) {
+		if (m == MissileID::Null)
+			break;
+		AddMissile(src, dst, dir, m, TARGET_MONSTERS, player, 0, lvl);
+	}
+	if (spell == SpellID::ChargedBolt) {
+		for (int i = (lvl / 2) + 3; i > 0; i--)
+			AddMissile(src, dst, dir, MissileID::ChargedBolt, TARGET_MONSTERS, player, 0, lvl);
+	}
+}
+
+Point Desplazar(Point p, Direction d, int pasos)
+{
+	for (int i = 0; i < pasos; i++)
+		p += d;
+	return p;
+}
+
+void GolpeFisico(Player &player, Monster &m, int pct)
+{
+	int dano = RandomIntBetween(std::max(player._pIMinDam, 1), std::max(player._pIMaxDam, 1));
+	dano += dano * player._pIBonusDam / 100 + player._pIBonusDamMod + player._pDamageMod / 2;
+	dano = std::max(1, dano * pct / 100);
+	m.tag(player);
+	ApplyMonsterDamage(DamageType::Physical, m, Fixed26_6::fromInt(dano));
+	if (m.hasNoLife())
+		M_StartKill(m, player);
+	else if (m.type().type != MT_GOLEM)
+		M_StartHit(m, player, dano << 6);
+}
+
+bool UsarSkill(Player &player, int s)
+{
+	const SkillDef &def = Skills[s];
+	const Point yo = player.position.tile;
+	const bool evo = E.evo[s];
+	const int lvl = NivelHechizo(s);
+	const SpellID hechizo = evo ? def.hechizoEvo : def.hechizo;
+
+	if (def.patron == Patron::Cuerpo) {
+		const int radio = evo ? 2 : 1;
+		bool golpeo = false;
+		for (size_t i = 0; i < ActiveMonsterCount; i++) {
+			Monster &m = Monsters[ActiveMonsters[i]];
+			if (!MonstruoValido(m) || Distancia(yo, m.position.tile) > radio)
+				continue;
+			GolpeFisico(player, m, 50 + 12 * E.nivel[s]);
+			if (evo && !m.hasNoLife())
+				GolpeFisico(player, m, 50 + 12 * E.nivel[s]);
+			golpeo = true;
+		}
+		if (golpeo)
+			PlaySFX(SfxID::Swing);
+		return golpeo;
+	}
+
+	Monster *objetivo = MasCercano(yo, AlcanceSkills());
+	if (objetivo == nullptr)
+		return false;
+	const Point dst = objetivo->position.tile;
+	const Direction hacia = GetDirection(yo, dst);
+
+	if (s == Flechas) {
+		const int n = 1 + (E.nivel[s] - 1) / 2 + ProyectilesExtra();
+		if (evo) {
+			for (int d = 0; d < 8; d++)
+				AddMissile(yo, Desplazar(yo, static_cast<Direction>(d), 5), static_cast<Direction>(d), MissileID::Arrow, TARGET_MONSTERS, player, 0, 0);
+		}
+		for (int i = 0; i < n; i++) {
+			const int abre = (i + 1) / 2 * ((i % 2) != 0 ? 1 : -1);
+			const Point dest = abre == 0 ? dst : dst + Displacement { abre, -abre };
+			AddMissile(yo, dest, hacia, MissileID::Arrow, TARGET_MONSTERS, player, 0, 0);
+		}
+		return true;
+	}
+
+	switch (def.patron) {
+	case Patron::Abanico: {
+		const int n = 1 + (E.nivel[s] >= 3 ? 1 : 0) + ProyectilesExtra();
+		for (int i = 0; i < n; i++) {
+			const int abre = (i + 1) / 2 * ((i % 2) != 0 ? 1 : -1);
+			LanzarHechizo(player, hechizo, yo, abre == 0 ? dst : dst + Displacement { abre, -abre }, lvl);
+		}
+		break;
+	}
+	case Patron::Objetivo:
+	case Patron::Cruz: {
+		if (evo && (s == Relampago || s == Ola)) {
+			const int paso = s == Relampago ? 1 : 2;
+			for (int d = 0; d < 8; d += paso)
+				LanzarHechizo(player, hechizo, yo, Desplazar(yo, static_cast<Direction>(d), 6), lvl);
+			break;
+		}
+		int n = 1;
+		if (s == Espiritu)
+			n = (evo ? 3 : 1) + ProyectilesExtra();
+		else if (s == RayoCargado && !evo)
+			n = 1 + ProyectilesExtra() / 2;
+		for (int i = 0; i < n; i++)
+			LanzarHechizo(player, hechizo, yo, dst, lvl);
+		break;
+	}
+	case Patron::Propio:
+		LanzarHechizo(player, hechizo, yo, yo, lvl);
+		break;
+	case Patron::Suelo: {
+		if (s == Muro) {
+			if (Distancia(yo, dst) < 3)
+				return false; // el muro también quema al que lo pisa: no lo pongas encima
+			LanzarHechizo(player, hechizo, yo, dst, lvl);
+			if (evo)
+				LanzarHechizo(player, hechizo, yo, Desplazar(yo, Left(Left(hacia)), Distancia(yo, dst)), lvl);
+		} else {
+			const int n = evo ? 3 : 1;
+			for (int i = 0; i < n; i++) {
+				const Direction d = static_cast<Direction>((static_cast<int>(hacia) + i * 3) % 8);
+				LanzarHechizo(player, hechizo, yo, Desplazar(yo, d, 2), lvl);
+			}
+		}
+		break;
+	}
+	default:
+		break;
+	}
+	return true;
+}
+
+// ─────────────────────────── Oleadas y brechas ───────────────────────────
+
+int TopeMonstruos()
+{
+	return std::min<int>(static_cast<int>(MaxMonsters) - 20, 35 + currlevel * 5);
+}
+
+std::vector<size_t> TiposOleada()
+{
+	std::vector<size_t> tipos;
+	for (size_t i = 0; i < LevelMonsterTypeCount; i++) {
+		const CMonster &t = LevelMonsterTypes[i];
+		if ((t.placeFlags & PLACE_SCATTER) != 0 && t.type != MT_GOLEM)
+			tipos.push_back(i);
+	}
+	return tipos;
+}
+
+std::optional<Point> BuscarPunto(Point centro, int rmin, int rmax, bool fueraDeVista)
+{
+	for (int intento = 0; intento < 40; intento++) {
+		const int r = rmin + Rnd(rmax - rmin + 1);
+		const int dx = Rnd(2 * r + 1) - r;
+		const int dy = (Rnd(2) == 0 ? -1 : 1) * (r - std::abs(dx) / 2);
+		const Point p = centro + Displacement { dx, dy };
+		if (SurvivorPuedeAparecer(p, fueraDeVista))
+			return p;
+	}
+	return std::nullopt;
+}
+
+void SoltarOleada(const Player &player, const Piso &piso)
+{
+	const std::vector<size_t> tipos = TiposOleada();
+	if (tipos.empty())
+		return;
+	int grupo = 1 + Rnd(2 + currlevel / 4);
+	if (piso.estado == BrechaAbierta && piso.anomalia == Horda)
+		grupo *= 2;
+	const size_t tipo = tipos[Rnd(static_cast<int>(tipos.size()))];
+	for (int i = 0; i < grupo && static_cast<int>(ActiveMonsterCount) < TopeMonstruos(); i++) {
+		const std::optional<Point> p = BuscarPunto(player.position.tile, 9, 14, true);
+		if (!p)
+			return;
+		const size_t id = ActiveMonsters[ActiveMonsterCount];
+		SpawnMonster(*p, GetDirection(*p, player.position.tile), tipo);
+		deOleada.set(id);
+	}
+}
+
+void Cazar(const Player &player)
+{
+	for (size_t i = 0; i < ActiveMonsterCount; i++) {
+		Monster &m = Monsters[ActiveMonsters[i]];
+		if (!MonstruoValido(m) || Distancia(m.position.tile, player.position.tile) > 30)
+			continue;
+		m.activeForTicks = UINT8_MAX;
+		m.enemyPosition = player.position.tile;
+		m.enemy = player.getId();
+		m.flags &= ~MFLAG_TARGETS_MONSTER;
+	}
+}
+
+std::vector<UniqueMonsterType> CandidatosJefe(int nivel)
+{
+	static constexpr std::array Excluidos {
+		UniqueMonsterType::Garbud, UniqueMonsterType::SkeletonKing, UniqueMonsterType::Zhar, UniqueMonsterType::SnotSpill,
+		UniqueMonsterType::Lazarus, UniqueMonsterType::RedVex, UniqueMonsterType::BlackJade, UniqueMonsterType::Lachdan,
+		UniqueMonsterType::WarlordOfBlood, UniqueMonsterType::Butcher, UniqueMonsterType::HorkDemon, UniqueMonsterType::Defiler,
+		UniqueMonsterType::NaKrul
+	};
+	std::vector<UniqueMonsterType> lista;
+	for (size_t u = 0; u < UniqueMonstersData.size(); u++) {
+		const UniqueMonsterData &d = UniqueMonstersData[u];
+		const auto tipo = static_cast<UniqueMonsterType>(u);
+		if (d.mlevel <= nivel || d.mlevel > nivel + 4)
+			continue;
+		if (std::find(Excluidos.begin(), Excluidos.end(), tipo) != Excluidos.end())
+			continue;
+		if (!gbIsHellfire && d.mlevel > 16)
+			continue;
+		lista.push_back(tipo);
+	}
+	return lista;
+}
+
+void AbrirBrecha(Player &player, Piso &piso)
+{
+	std::optional<Point> pos = BuscarPunto(player.position.tile, 4, 7, false);
+	if (!pos)
+		pos = BuscarPunto(player.position.tile, 1, 3, false);
+	if (!pos)
+		return; // sin hueco libre: se vuelve a intentar en el siguiente tick
+	piso.estado = BrechaAbierta;
+	piso.anomalia = currlevel >= 2 && Rnd(100) < 40 ? static_cast<uint8_t>(1 + Rnd(3)) : SinAnomalia;
+
+	Monster *jefe = nullptr;
+	if (piso.jefe >= 0)
+		jefe = SurvivorColocarUnico(static_cast<UniqueMonsterType>(piso.jefe), *pos);
+	if (jefe == nullptr) {
+		// Sin único disponible: el monstruo más fuerte del piso sale como campeón.
+		const std::vector<size_t> tipos = TiposOleada();
+		if (!tipos.empty()) {
+			const size_t tipo = *std::max_element(tipos.begin(), tipos.end(), [](size_t a, size_t b) {
+				return LevelMonsterTypes[a].data().level < LevelMonsterTypes[b].data().level;
+			});
+			jefe = AddMonster(*pos, Direction::South, tipo, true);
+			if (jefe != nullptr) {
+				jefe->maxHitPoints = jefe->maxHitPoints * (6 + currlevel / 2);
+				jefe->hitPoints = jefe->maxHitPoints;
+				jefe->minDamage = static_cast<uint8_t>(std::min(255, jefe->minDamage * 2));
+				jefe->maxDamage = static_cast<uint8_t>(std::min(255, jefe->maxDamage * 2));
+			}
+		}
+		piso.jefe = -1;
+	}
+	if (jefe == nullptr) {
+		piso.estado = PisoLimpio;
+		return;
+	}
+	if (piso.anomalia == Colosal) {
+		jefe->maxHitPoints = jefe->maxHitPoints * 2;
+		jefe->hitPoints = jefe->maxHitPoints;
+	} else if (piso.anomalia == Frenesi) {
+		jefe->minDamage = static_cast<uint8_t>(std::min(255, jefe->minDamage * 3 / 2));
+		jefe->maxDamage = static_cast<uint8_t>(std::min(255, jefe->maxDamage * 3 / 2));
+	}
+	jefe->activeForTicks = UINT8_MAX;
+	jefe->enemyPosition = player.position.tile;
+	jefeMonstruo = static_cast<int>(jefe->getId());
+	AddMissile(*pos, *pos, Direction::South, MissileID::RedPortal, TARGET_MONSTERS, player, 0, 0); // portal visual: se apaga solo
+	PlaySFX(SfxID::SpellPortal);
+	std::string texto = StrCat("¡Se abrió una brecha! Sale ", jefe->name());
+	if (piso.anomalia != SinAnomalia)
+		StrAppend(texto, " (anomalía: ", NombreAnomalia[piso.anomalia], ")");
+	Mensaje(texto, UiFlags::ColorRed);
+}
+
+// ─────────────────────────── Cartas ───────────────────────────
+
+void Barajar(std::vector<Carta> &v)
+{
+	for (size_t i = v.size(); i > 1; i--)
+		std::swap(v[i - 1], v[static_cast<size_t>(Rnd(static_cast<int>(i)))]);
+}
+
+void PrepararCartasNivel(const Player &player)
+{
+	std::vector<Carta> pool;
+	for (int s = 0; s < NumSkillsDef; s++) {
+		if (!SkillPermitida(s, player))
+			continue;
+		if (E.nivel[s] > 0 && E.nivel[s] < 5)
+			pool.push_back({ TipoCarta::SubirSkill, static_cast<uint8_t>(s), 0 });
+		else if (E.nivel[s] == 0 && NumSkills() < MaxSkills)
+			pool.push_back({ TipoCarta::NuevaSkill, static_cast<uint8_t>(s), 0 });
+	}
+	Barajar(pool);
+	if (pool.size() > 3)
+		pool.resize(3);
+	if (pool.empty())
+		pool.push_back({ TipoCarta::Curacion, 0, 0 });
+	cartas = std::move(pool);
+}
+
+void PrepararRecompensa(int cuantas)
+{
+	std::vector<Carta> evo;
+	std::vector<Carta> sin;
+	std::vector<Carta> rel;
+	for (int s = 0; s < NumSkillsDef; s++)
+		if (E.nivel[s] >= 5 && !E.evo[s] && E.stat[Skills[s].requisitoEvo] >= 3)
+			evo.push_back({ TipoCarta::Evolucion, static_cast<uint8_t>(s), 0 });
+	if (E.numSinergias < MaxSinergias) {
+		for (int a = 0; a < NumSkillsDef; a++)
+			for (int b = a + 1; b < NumSkillsDef; b++) {
+				if (E.nivel[a] < 3 || E.nivel[b] < 3)
+					continue;
+				bool usada = false;
+				for (int i = 0; i < E.numSinergias; i++)
+					usada |= (E.sinergias[i].a == a || E.sinergias[i].b == a || E.sinergias[i].a == b || E.sinergias[i].b == b);
+				if (!usada)
+					sin.push_back({ TipoCarta::Sinergia, static_cast<uint8_t>(a), static_cast<uint8_t>(b) });
+			}
+	}
+	for (int r = 0; r < NumReliquias; r++)
+		if (!TieneReliquia(static_cast<Reliquia>(r)))
+			rel.push_back({ TipoCarta::Reliquia, static_cast<uint8_t>(r), 0 });
+	Barajar(evo);
+	Barajar(sin);
+	Barajar(rel);
+
+	cartas.clear();
+	// Como en Brechas: si hay evolución lista sale primero, luego una sinergia y el resto reliquias.
+	if (!evo.empty())
+		cartas.push_back(evo[0]);
+	if (!sin.empty())
+		cartas.push_back(sin[0]);
+	for (size_t i = 0; i < rel.size() && static_cast<int>(cartas.size()) < cuantas; i++)
+		cartas.push_back(rel[i]);
+	for (size_t i = 1; i < evo.size() && static_cast<int>(cartas.size()) < cuantas; i++)
+		cartas.push_back(evo[i]);
+	if (cartas.empty())
+		cartas.push_back({ TipoCarta::Curacion, 0, 0 });
+}
+
+std::string NombreSinergia(int a, int b)
+{
+	const Elem x = std::min(Skills[a].elem, Skills[b].elem);
+	const Elem y = std::max(Skills[a].elem, Skills[b].elem);
+	static constexpr const char *Tabla[4][4] = {
+		{ "Infierno", "Tormenta ígnea", "Fuego negro", "Acero fundido" },
+		{ "", "Tempestad", "Eclipse", "Acero tronante" },
+		{ "", "", "Legión", "Filo espectral" },
+		{ "", "", "", "Danza de acero" },
+	};
+	return Tabla[x][y];
+}
+
+std::string TituloCarta(const Carta &c)
+{
+	switch (c.tipo) {
+	case TipoCarta::NuevaSkill:
+		return Skills[c.a].nombre;
+	case TipoCarta::SubirSkill:
+		return StrCat(Skills[c.a].nombre, " ", E.nivel[c.a] + 1);
+	case TipoCarta::Evolucion:
+		return Skills[c.a].evo;
+	case TipoCarta::Sinergia:
+		return NombreSinergia(c.a, c.b);
+	case TipoCarta::Reliquia:
+		return Reliquias[c.a].nombre;
+	default:
+		return "Respiro";
+	}
+}
+
+std::string TipoTexto(const Carta &c)
+{
+	switch (c.tipo) {
+	case TipoCarta::NuevaSkill:
+		return "Skill nueva";
+	case TipoCarta::SubirSkill:
+		return "Mejora";
+	case TipoCarta::Evolucion:
+		return "Evolución";
+	case TipoCarta::Sinergia:
+		return "Sinergia";
+	case TipoCarta::Reliquia:
+		return "Reliquia";
+	default:
+		return "Curación";
+	}
+}
+
+std::string DescCarta(const Carta &c)
+{
+	switch (c.tipo) {
+	case TipoCarta::NuevaSkill:
+		return Skills[c.a].desc;
+	case TipoCarta::SubirSkill:
+		return "Más daño y menos espera.";
+	case TipoCarta::Evolucion:
+		return Skills[c.a].descEvo;
+	case TipoCarta::Sinergia:
+		return StrCat(Skills[c.a].nombre, " + ", Skills[c.b].nombre, ": las dos esperan menos y cada 4 s atacan juntas.");
+	case TipoCarta::Reliquia:
+		return Reliquias[c.a].desc;
+	default:
+		return "Te cura por completo.";
+	}
+}
+
+void CurarPct(Player &player, int pct)
+{
+	const Fixed26_6 extra = player._pMaxHP * pct / 100;
+	const Fixed26_6 antes = player._pHitPoints;
+	player._pHitPoints = std::min(player._pHitPoints + extra, player._pMaxHP);
+	player._pHPBase += player._pHitPoints - antes;
+	RedrawComponent(PanelDrawComponent::Health);
+}
+
+void AplicarCarta(Player &player, const Carta &c)
+{
+	switch (c.tipo) {
+	case TipoCarta::NuevaSkill:
+	case TipoCarta::SubirSkill:
+		E.nivel[c.a] = std::min<uint8_t>(5, E.nivel[c.a] + 1);
+		break;
+	case TipoCarta::Evolucion:
+		E.evo[c.a] = true;
+		break;
+	case TipoCarta::Sinergia:
+		if (E.numSinergias < MaxSinergias)
+			E.sinergias[E.numSinergias++] = { c.a, c.b };
+		break;
+	case TipoCarta::Reliquia:
+		E.reliquias |= static_cast<uint16_t>(1 << c.a);
+		CalcPlrInv(player, true);
+		if (c.a == Corazon)
+			player.RestoreFullLife();
+		break;
+	default:
+		player.RestoreFullLife();
+		break;
+	}
+	PlaySFX(SfxID::QuestDone);
+	Mensaje(StrCat(TipoTexto(c), ": ", TituloCarta(c)));
+}
+
+void AbrirSiguienteVentana(const Player &player)
+{
+	if (E.recompensas > 0) {
+		const Piso *piso = PisoActual();
+		PrepararRecompensa(piso != nullptr && piso->anomalia != SinAnomalia ? 4 : 3);
+		ventana = Ventana::Recompensa;
+	} else if (E.cartas > 0) {
+		PrepararCartasNivel(player);
+		ventana = Ventana::Cartas;
+	} else if (E.puntos > 0) {
+		ventana = Ventana::Stats;
+	} else {
+		ventana = Ventana::Ninguna;
+	}
+	seleccion = 0;
+}
+
+void Elegir(int i)
+{
+	if (i < 0 || i >= static_cast<int>(cartas.size()))
+		return;
+	Player &player = *MyPlayer;
+	AplicarCarta(player, cartas[i]);
+	if (ventana == Ventana::Recompensa)
+		E.recompensas--;
+	else
+		E.cartas--;
+	AbrirSiguienteVentana(player);
+}
+
+void SubirStat(int s)
+{
+	if (s < 0 || s >= NumStats || E.puntos == 0 || E.stat[s] >= Stats[s].max)
+		return;
+	E.stat[s]++;
+	E.puntos--;
+	Player &player = *MyPlayer;
+	CalcPlrInv(player, true);
+	PlaySFX(SfxID::ItemArmor);
+	if (E.puntos == 0)
+		AbrirSiguienteVentana(player);
+}
+
+void IniciarSiHaceFalta(const Player &player)
+{
+	if (E.iniciado)
+		return;
+	E = {};
+	E.iniciado = true;
+	E.nivel[SkillPropia(player._pClass)] = 1;
+	// Un héroe que ya subió niveles en clásico recibe sus cartas y puntos survivor.
+	const int niveles = player.getCharacterLevel() - 1;
+	E.cartas = static_cast<uint16_t>(niveles);
+	E.puntos = static_cast<uint16_t>(niveles * 3);
+}
+
+// ─────────────────────────── Dibujo ───────────────────────────
+
+void Texto(const Surface &out, std::string_view t, int x, int y, int w, UiFlags flags)
+{
+	DrawString(out, t, Rectangle { { x, y }, { w, 14 } }, { .flags = flags | UiFlags::FontSize12 });
+}
+
+std::string Reloj(int ticks)
+{
+	const int s = std::max(0, ticks / TicksPorSegundo);
+	return StrCat(s / 60, ":", s % 60 < 10 ? "0" : "", s % 60);
+}
+
+Rectangle BotonSurvivor;
+std::vector<Rectangle> zonasCartas;
+std::vector<Rectangle> zonasStats;
+Rectangle zonaListo;
+
+Rectangle PanelCentral(const Surface &out, int w, int h)
+{
+	const int x = std::max(0, (out.w() - w) / 2);
+	const int y = std::max(0, (out.h() - GetMainPanel().size.height - h) / 2);
+	return { { x, y }, { std::min(w, out.w()), h } };
+}
+
+void Marco(const Surface &out, Rectangle r, uint8_t color)
+{
+	FillRect(out, r.position.x, r.position.y, r.size.width, 1, color);
+	FillRect(out, r.position.x, r.position.y + r.size.height - 1, r.size.width, 1, color);
+	FillRect(out, r.position.x, r.position.y, 1, r.size.height, color);
+	FillRect(out, r.position.x + r.size.width - 1, r.position.y, 1, r.size.height, color);
+}
+
+void DibujarCartas(const Surface &out, std::string_view titulo)
+{
+	const int n = static_cast<int>(cartas.size());
+	const int ancho = std::min(180, (out.w() - 40) / std::max(n, 1));
+	const Rectangle panel = PanelCentral(out, ancho * n + 20 + (n - 1) * 6, 200);
+	DrawHalfTransparentRectTo(out, panel.position.x, panel.position.y, panel.size.width, panel.size.height);
+	Marco(out, panel, PAL8_YELLOW);
+	Texto(out, titulo, panel.position.x, panel.position.y + 8, panel.size.width, UiFlags::ColorGold | UiFlags::AlignCenter);
+	zonasCartas.clear();
+	for (int i = 0; i < n; i++) {
+		const Carta &c = cartas[i];
+		const Rectangle r { { panel.position.x + 10 + i * (ancho + 6), panel.position.y + 32 }, { ancho, 140 } };
+		zonasCartas.push_back(r);
+		DrawHalfTransparentRectTo(out, r.position.x, r.position.y, r.size.width, r.size.height);
+		Marco(out, r, i == seleccion ? PAL8_YELLOW : PAL16_GRAY + 8);
+		const int x = r.position.x + 6;
+		const int w = r.size.width - 12;
+		Texto(out, StrCat(i + 1, " · ", TipoTexto(c)), x, r.position.y + 6, w, UiFlags::ColorBlue);
+		Texto(out, TituloCarta(c), x, r.position.y + 24, w, c.tipo == TipoCarta::Evolucion || c.tipo == TipoCarta::Sinergia ? UiFlags::ColorOrange : UiFlags::ColorWhitegold);
+		DrawString(out, WordWrapString(DescCarta(c), static_cast<unsigned>(w)), Rectangle { { x, r.position.y + 46 }, { w, 90 } },
+		    { .flags = UiFlags::ColorWhite | UiFlags::FontSize12, .lineHeight = 13 });
+	}
+	Texto(out, "Toca una carta, pulsa 1-4 o elige con la cruceta y A", panel.position.x, panel.position.y + panel.size.height - 22, panel.size.width, UiFlags::ColorWhite | UiFlags::AlignCenter);
+}
+
+void DibujarStats(const Surface &out)
+{
+	const Rectangle panel = PanelCentral(out, 440, 70 + NumStats * 22);
+	DrawHalfTransparentRectTo(out, panel.position.x, panel.position.y, panel.size.width, panel.size.height);
+	Marco(out, panel, PAL8_YELLOW);
+	Texto(out, StrCat("Estadísticas survivor · Puntos: ", E.puntos), panel.position.x, panel.position.y + 8, panel.size.width, UiFlags::ColorGold | UiFlags::AlignCenter);
+	zonasStats.clear();
+	for (int s = 0; s < NumStats; s++) {
+		const Rectangle r { { panel.position.x + 10, panel.position.y + 30 + s * 22 }, { panel.size.width - 20, 20 } };
+		zonasStats.push_back(r);
+		if (s == seleccion)
+			Marco(out, r, PAL8_YELLOW);
+		const bool lleno = E.stat[s] >= Stats[s].max;
+		Texto(out, StrCat(Stats[s].nombre, " ", E.stat[s], "/", Stats[s].max), r.position.x + 6, r.position.y + 3, 130, UiFlags::ColorWhitegold);
+		Texto(out, Stats[s].efecto, r.position.x + 140, r.position.y + 3, r.size.width - 180, UiFlags::ColorWhite);
+		Texto(out, lleno ? "máx" : (E.puntos > 0 ? "[+]" : ""), r.position.x + r.size.width - 36, r.position.y + 3, 32, UiFlags::ColorGold);
+	}
+	zonaListo = { { panel.position.x + panel.size.width / 2 - 50, panel.position.y + panel.size.height - 30 }, { 100, 22 } };
+	Marco(out, zonaListo, seleccion == NumStats ? PAL8_YELLOW : PAL16_GRAY + 8);
+	Texto(out, "Listo", zonaListo.position.x, zonaListo.position.y + 4, zonaListo.size.width, UiFlags::ColorWhitegold | UiFlags::AlignCenter);
+}
+
+bool Dentro(Rectangle r, Point p)
+{
+	return p.x >= r.position.x && p.y >= r.position.y && p.x < r.position.x + r.size.width && p.y < r.position.y + r.size.height;
+}
+
+void ConfirmarSeleccion()
+{
+	if (ventana == Ventana::Stats) {
+		if (seleccion == NumStats)
+			ventana = Ventana::Ninguna;
+		else
+			SubirStat(seleccion);
+	} else {
+		Elegir(seleccion);
+	}
+}
+
+void MoverSeleccion(int delta)
+{
+	const int n = ventana == Ventana::Stats ? NumStats + 1 : static_cast<int>(cartas.size());
+	if (n > 0)
+		seleccion = (seleccion + delta + n) % n;
+}
+
+} // namespace
+
+// ─────────────────────────── API pública ───────────────────────────
+
+bool SurvivorActivo()
+{
+	return SurvivorModoElegido && !gbIsMultiplayer;
+}
+
+void SurvivorNuevoHeroe()
+{
+	E = {};
+}
+
+void SurvivorNuevaPartida()
+{
+	if (!SurvivorActivo())
+		return;
+	E.pisos = {};
+	E.recompensas = 0;
+	ventana = Ventana::Ninguna;
+}
+
+std::string SurvivorSerializar()
+{
+	std::string s;
+	auto pon = [&](const void *p, size_t n) { s.append(static_cast<const char *>(p), n); };
+	s.push_back(static_cast<char>(VersionGuardado));
+	pon(E.nivel.data(), E.nivel.size());
+	for (bool b : E.evo)
+		s.push_back(b ? 1 : 0);
+	pon(E.stat.data(), E.stat.size());
+	pon(&E.puntos, sizeof(E.puntos));
+	pon(&E.cartas, sizeof(E.cartas));
+	pon(&E.reliquias, sizeof(E.reliquias));
+	s.push_back(static_cast<char>(E.numSinergias));
+	for (const Sinergia &x : E.sinergias) {
+		s.push_back(static_cast<char>(x.a));
+		s.push_back(static_cast<char>(x.b));
+	}
+	for (const Piso &p : E.pisos) {
+		pon(&p.ticks, sizeof(p.ticks));
+		s.push_back(static_cast<char>(p.estado));
+		s.push_back(static_cast<char>(p.anomalia));
+		pon(&p.jefe, sizeof(p.jefe));
+	}
+	pon(&E.muertes, sizeof(E.muertes));
+	s.push_back(static_cast<char>(E.recompensas));
+	return s;
+}
+
+void SurvivorDeserializar(const std::byte *datos, size_t largo)
+{
+	E = {};
+	size_t i = 0;
+	auto toma = [&](void *p, size_t n) {
+		if (i + n > largo)
+			return false;
+		std::memcpy(p, datos + i, n);
+		i += n;
+		return true;
+	};
+	uint8_t version = 0;
+	if (datos == nullptr || !toma(&version, 1) || version != VersionGuardado)
+		return; // archivo de otra versión o héroe nuevo: se reinicia
+	Estado t;
+	bool ok = toma(t.nivel.data(), t.nivel.size());
+	for (bool &b : t.evo) {
+		uint8_t v = 0;
+		ok = ok && toma(&v, 1);
+		b = v != 0;
+	}
+	ok = ok && toma(t.stat.data(), t.stat.size()) && toma(&t.puntos, sizeof(t.puntos)) && toma(&t.cartas, sizeof(t.cartas))
+	    && toma(&t.reliquias, sizeof(t.reliquias)) && toma(&t.numSinergias, 1);
+	for (Sinergia &x : t.sinergias)
+		ok = ok && toma(&x.a, 1) && toma(&x.b, 1);
+	for (Piso &p : t.pisos)
+		ok = ok && toma(&p.ticks, sizeof(p.ticks)) && toma(&p.estado, 1) && toma(&p.anomalia, 1) && toma(&p.jefe, sizeof(p.jefe));
+	ok = ok && toma(&t.muertes, sizeof(t.muertes)) && toma(&t.recompensas, 1);
+	if (!ok)
+		return;
+	t.numSinergias = std::min<uint8_t>(t.numSinergias, MaxSinergias);
+	for (uint8_t &n : t.nivel)
+		n = std::min<uint8_t>(n, 5);
+	for (int s = 0; s < NumStats; s++)
+		t.stat[s] = std::min(t.stat[s], Stats[s].max);
+	t.iniciado = true;
+	E = t;
+}
+
+std::expected<void, std::string> SurvivorTiposDeNivel()
+{
+	if (!SurvivorActivo())
+		return {};
+	Piso *piso = PisoActual();
+	if (piso == nullptr)
+		return {};
+	// El tipo del jefe se carga aunque el piso ya esté limpio: así el orden de tipos del nivel no cambia
+	// entre visitas y los monstruos guardados del piso se restauran con su tipo correcto.
+	if (piso->estado == Sobreviviendo && piso->jefe < 0) {
+		// El jefe de cada brecha es un único de pisos más profundos, fijo para ese piso en esta partida.
+		const std::vector<UniqueMonsterType> lista = CandidatosJefe(currlevel);
+		if (!lista.empty())
+			piso->jefe = static_cast<int16_t>(lista[(currlevel * 7 + E.muertes) % lista.size()]);
+	}
+	if (piso->jefe >= 0 && LevelMonsterTypeCount < MaxLvlMTypes) {
+		const std::expected<size_t, std::string> r = AddMonsterType(static_cast<UniqueMonsterType>(piso->jefe), PLACE_UNIQUE);
+		if (!r)
+			return std::unexpected(r.error());
+	} else if (piso->jefe >= 0) {
+		piso->jefe = -1;
+	}
+	return {};
+}
+
+void SurvivorAlEntrarNivel()
+{
+	deOleada.reset();
+	jefeMonstruo = -1;
+	esperaOleada = 3 * TicksPorSegundo;
+	if (!SurvivorActivo())
+		return;
+	IniciarSiHaceFalta(*MyPlayer);
+	CalcPlrInv(*MyPlayer, true);
+	Piso *piso = PisoActual();
+	if (piso != nullptr && piso->estado == BrechaAbierta) {
+		// Volviste a un piso con la brecha abierta: busca al jefe vivo; si ya no está, la brecha se da por cerrada.
+		for (size_t i = 0; i < ActiveMonsterCount; i++) {
+			const Monster &m = Monsters[ActiveMonsters[i]];
+			if (piso->jefe >= 0 && m.uniqueType == static_cast<UniqueMonsterType>(piso->jefe) && m.hitPoints > 0)
+				jefeMonstruo = static_cast<int>(m.getId());
+		}
+		if (jefeMonstruo < 0) {
+			piso->estado = PisoLimpio;
+			E.recompensas++;
+		}
+	}
+	if (E.recompensas > 0 || E.cartas > 0)
+		AbrirSiguienteVentana(*MyPlayer);
+}
+
+void SurvivorTick()
+{
+	if (!SurvivorActivo() || MyPlayer == nullptr || ventana != Ventana::Ninguna)
+		return;
+	Player &player = *MyPlayer;
+	if (leveltype == DTYPE_TOWN || player.hasNoLife() || MyPlayerIsDead)
+		return;
+	IniciarSiHaceFalta(player);
+
+	// Regeneración por la estadística Vida
+	if (E.stat[Vida] > 0 && ++tickRegen >= TicksPorSegundo) {
+		tickRegen = 0;
+		if (player._pHitPoints < player._pMaxHP) {
+			const Fixed26_6 antes = player._pHitPoints;
+			player._pHitPoints = std::min(player._pHitPoints + Fixed26_6::fromRaw(E.stat[Vida] * 10), player._pMaxHP);
+			player._pHPBase += player._pHitPoints - antes;
+			RedrawComponent(PanelDrawComponent::Health);
+		}
+	}
+
+	// Skills automáticas
+	for (int s = 0; s < NumSkillsDef; s++) {
+		if (E.nivel[s] == 0)
+			continue;
+		if (esperaSkill[s] > 0) {
+			esperaSkill[s]--;
+			continue;
+		}
+		esperaSkill[s] = UsarSkill(player, s) ? EsperaDe(s) : TicksPorSegundo / 4;
+	}
+	if (E.numSinergias > 0 && --esperaSinergia <= 0) {
+		esperaSinergia = 4 * TicksPorSegundo;
+		for (int i = 0; i < E.numSinergias; i++) {
+			UsarSkill(player, E.sinergias[i].a);
+			UsarSkill(player, E.sinergias[i].b);
+		}
+	}
+
+	Piso *piso = PisoActual();
+	if (piso == nullptr)
+		return;
+
+	if (++tickCaza >= TicksPorSegundo) {
+		tickCaza = 0;
+		Cazar(player);
+	}
+
+	if (piso->estado == Sobreviviendo) {
+		piso->ticks++;
+		if (static_cast<int>(piso->ticks) >= DuracionPiso())
+			AbrirBrecha(player, *piso);
+	} else if (piso->estado == BrechaAbierta && jefeMonstruo >= 0) {
+		const Monster &jefe = Monsters[jefeMonstruo];
+		if (jefe.hitPoints <= 0 || jefe.mode == MonsterMode::Death) {
+			piso->estado = PisoLimpio;
+			jefeMonstruo = -1;
+			E.recompensas++;
+			Mensaje("Brecha cerrada. Las escaleras se abren.", UiFlags::ColorGold);
+			AbrirSiguienteVentana(player);
+			return;
+		}
+	}
+
+	// Oleadas: más rápidas en pisos profundos y conforme pasa el tiempo; más lentas con el piso limpio.
+	if (--esperaOleada <= 0) {
+		const int minutos = static_cast<int>(piso->ticks) / (60 * TicksPorSegundo);
+		esperaOleada = std::max(8, 50 - currlevel * 2 - minutos * 4);
+		if (piso->estado == PisoLimpio)
+			esperaOleada *= 2;
+		SoltarOleada(player, *piso);
+	}
+}
+
+void SurvivorAlSubirNivel(Player &player)
+{
+	if (!SurvivorActivo() || &player != MyPlayer)
+		return;
+	IniciarSiHaceFalta(player);
+	// Las estadísticas de Diablo suben solas según la clase (para seguir usando el equipo del juego).
+	struct Reparto {
+		CharacterAttribute a;
+		int n;
+	};
+	std::array<Reparto, 3> reparto { { { CharacterAttribute::Strength, 3 }, { CharacterAttribute::Dexterity, 1 }, { CharacterAttribute::Vitality, 1 } } };
+	switch (player._pClass) {
+	case HeroClass::Rogue:
+	case HeroClass::Bard:
+		reparto = { { { CharacterAttribute::Dexterity, 3 }, { CharacterAttribute::Strength, 1 }, { CharacterAttribute::Magic, 1 } } };
+		break;
+	case HeroClass::Sorcerer:
+		reparto = { { { CharacterAttribute::Magic, 3 }, { CharacterAttribute::Vitality, 1 }, { CharacterAttribute::Dexterity, 1 } } };
+		break;
+	case HeroClass::Monk:
+		reparto = { { { CharacterAttribute::Dexterity, 2 }, { CharacterAttribute::Strength, 2 }, { CharacterAttribute::Magic, 1 } } };
+		break;
+	default:
+		break;
+	}
+	int pts = player._pStatPts;
+	for (int vuelta = 0; vuelta < 3 && pts > 0; vuelta++) {
+		for (const Reparto &r : reparto) {
+			const int n = std::min(pts, r.n);
+			const int antes = player.GetBaseAttributeValue(r.a);
+			switch (r.a) {
+			case CharacterAttribute::Strength: ModifyPlrStr(player, n); break;
+			case CharacterAttribute::Magic: ModifyPlrMag(player, n); break;
+			case CharacterAttribute::Dexterity: ModifyPlrDex(player, n); break;
+			case CharacterAttribute::Vitality: ModifyPlrVit(player, n); break;
+			}
+			pts -= player.GetBaseAttributeValue(r.a) - antes;
+			if (pts <= 0)
+				break;
+		}
+	}
+	player._pStatPts = 0;
+	E.cartas++;
+	E.puntos += 3;
+	Mensaje("¡Subiste de nivel! Elige una skill y reparte 3 puntos.", UiFlags::ColorGold);
+	if (ventana == Ventana::Ninguna)
+		AbrirSiguienteVentana(player);
+}
+
+void SurvivorAlMorirMonstruo(Monster &monster, bool sendmsg)
+{
+	const size_t id = monster.getId();
+	const bool oleada = id < deOleada.size() && deOleada.test(id);
+	if (id < deOleada.size())
+		deOleada.reset(id);
+	if (!SurvivorActivo() || monster.isPlayerMinion())
+		return;
+	E.muertes++;
+	Player &player = *MyPlayer;
+	if (TieneReliquia(Caliz) && ++contadorCaliz >= 15) {
+		contadorCaliz = 0;
+		CurarPct(player, 8);
+	}
+	if (oleada && Rnd(100) < E.stat[Suerte] * 2)
+		SpawnItem(monster, monster.position.tile, sendmsg);
+}
+
+bool SurvivorPermiteBotin(const Monster &monster)
+{
+	// Los monstruos de las oleadas sueltan menos para no tapizar el suelo de objetos.
+	const size_t id = monster.getId();
+	if (!SurvivorActivo() || id >= deOleada.size() || !deOleada.test(id))
+		return true;
+	return Rnd(100) < 25;
+}
+
+bool SurvivorPuedeBajar()
+{
+	if (!SurvivorActivo())
+		return true;
+	const Piso *piso = PisoActual();
+	if (piso == nullptr || piso->estado == PisoLimpio)
+		return true;
+	Mensaje(piso->estado == BrechaAbierta ? "Cierra la brecha antes de bajar." : "Sobrevive hasta que se abra la brecha.", UiFlags::ColorRed);
+	return false;
+}
+
+int SurvivorEscalarDano(const Player &player, const Monster &monster, int dano)
+{
+	if (!SurvivorActivo() || &player != MyPlayer)
+		return dano;
+	int pct = 100 + 5 * E.stat[Poder];
+	if (monster.isUnique() && TieneReliquia(Espejo))
+		pct += 25;
+	return static_cast<int>(static_cast<int64_t>(dano) * pct / 100);
+}
+
+int SurvivorPasosCaminar(const Player &player)
+{
+	if (!SurvivorActivo() || &player != MyPlayer)
+		return 0;
+	return E.stat[Velocidad];
+}
+
+void SurvivorBonosObjetos(const Player &player, int &vida, int &armadura, int &danoPct, int &resFuego, int &resRayo, int &resMagia)
+{
+	if (!SurvivorActivo() || &player != MyPlayer)
+		return;
+	vida += 8 * E.stat[Vida] + (TieneReliquia(Corazon) ? 40 : 0);
+	armadura += 3 * E.stat[Armadura] + (TieneReliquia(Ancla) ? 15 : 0);
+	danoPct += 5 * E.stat[Poder];
+	const int res = 2 * E.stat[Armadura] + (TieneReliquia(Ancla) ? 10 : 0);
+	resFuego += res;
+	resRayo += res;
+	resMagia += res;
+}
+
+// ─────────────────────────── Interfaz ───────────────────────────
+
+bool SurvivorBloqueaJuego()
+{
+	return SurvivorActivo() && ventana != Ventana::Ninguna;
+}
+
+bool SurvivorUIActiva()
+{
+	return SurvivorBloqueaJuego();
+}
+
+void SurvivorDibujarHUD(const Surface &out)
+{
+	if (!SurvivorActivo() || MyPlayer == nullptr)
+		return;
+	IniciarSiHaceFalta(*MyPlayer);
+	const Piso *piso = PisoActual();
+	std::string linea1;
+	UiFlags color = UiFlags::ColorWhitegold;
+	if (leveltype == DTYPE_TOWN) {
+		linea1 = "Tristram · zona segura";
+	} else if (piso == nullptr) {
+		linea1 = "Guarida de la historia";
+	} else if (piso->estado == Sobreviviendo) {
+		linea1 = StrCat("Piso ", currlevel, " · Brecha en ", Reloj(DuracionPiso() - static_cast<int>(piso->ticks)));
+	} else if (piso->estado == BrechaAbierta) {
+		linea1 = StrCat("¡Brecha abierta! ", piso->anomalia != SinAnomalia ? NombreAnomalia[piso->anomalia] : "");
+		color = UiFlags::ColorRed;
+	} else {
+		linea1 = StrCat("Piso ", currlevel, " limpio · baja por las escaleras");
+		color = UiFlags::ColorGold;
+	}
+	const int ancho = 230;
+	DrawHalfTransparentRectTo(out, 4, 4, ancho, 46);
+	Texto(out, linea1, 10, 8, ancho - 12, color);
+	Texto(out, StrCat("Muertes ", E.muertes, " · Reliquias ", std::popcount(E.reliquias)), 10, 22, ancho - 12, UiFlags::ColorWhite);
+	BotonSurvivor = { { 10, 36 }, { ancho - 12, 13 } };
+	Texto(out, E.puntos > 0 ? StrCat("[V] Estadísticas · ", E.puntos, " puntos") : std::string("[V] Estadísticas"), 10, 36, ancho - 12,
+	    E.puntos > 0 ? UiFlags::ColorGold : UiFlags::ColorBlue);
+
+	// Skills arriba a la derecha
+	int y = 8;
+	for (int s = 0; s < NumSkillsDef; s++) {
+		if (E.nivel[s] == 0)
+			continue;
+		const std::string t = StrCat(E.evo[s] ? Skills[s].evo : Skills[s].nombre, " ", E.nivel[s]);
+		Texto(out, t, out.w() - 184, y, 180, (E.evo[s] ? UiFlags::ColorOrange : UiFlags::ColorWhitegold) | UiFlags::AlignRight);
+		y += 14;
+	}
+	for (int i = 0; i < E.numSinergias; i++) {
+		Texto(out, NombreSinergia(E.sinergias[i].a, E.sinergias[i].b), out.w() - 184, y, 180, UiFlags::ColorBlue | UiFlags::AlignRight);
+		y += 14;
+	}
+}
+
+void SurvivorDibujarVentana(const Surface &out)
+{
+	if (!SurvivorUIActiva())
+		return;
+	switch (ventana) {
+	case Ventana::Cartas:
+		DibujarCartas(out, StrCat("Nivel ", MyPlayer->getCharacterLevel(), " · Elige una skill"));
+		break;
+	case Ventana::Recompensa:
+		DibujarCartas(out, "Recompensa de la brecha");
+		break;
+	case Ventana::Stats:
+		DibujarStats(out);
+		break;
+	default:
+		break;
+	}
+}
+
+bool SurvivorUIClick(Point posicion)
+{
+	if (!SurvivorActivo() || !gbRunGame)
+		return false;
+	if (ventana == Ventana::Ninguna) {
+		if (Dentro(BotonSurvivor, posicion)) {
+			ventana = Ventana::Stats;
+			seleccion = 0;
+			return true;
+		}
+		return false;
+	}
+	if (ventana == Ventana::Stats) {
+		for (int s = 0; s < static_cast<int>(zonasStats.size()); s++)
+			if (Dentro(zonasStats[s], posicion)) {
+				seleccion = s;
+				SubirStat(s);
+			}
+		if (Dentro(zonaListo, posicion))
+			ventana = Ventana::Ninguna;
+		return true;
+	}
+	for (int i = 0; i < static_cast<int>(zonasCartas.size()); i++)
+		if (Dentro(zonasCartas[i], posicion)) {
+			Elegir(i);
+			break;
+		}
+	return true;
+}
+
+void SurvivorUIBoton(ControllerButton boton)
+{
+	switch (boton) {
+	case ControllerButton_BUTTON_DPAD_LEFT:
+	case ControllerButton_BUTTON_DPAD_UP:
+		MoverSeleccion(-1);
+		break;
+	case ControllerButton_BUTTON_DPAD_RIGHT:
+	case ControllerButton_BUTTON_DPAD_DOWN:
+		MoverSeleccion(1);
+		break;
+	case ControllerButton_BUTTON_A:
+		ConfirmarSeleccion();
+		break;
+	case ControllerButton_BUTTON_B:
+		if (ventana == Ventana::Stats)
+			ventana = Ventana::Ninguna;
+		break;
+	default:
+		break;
+	}
+}
+
+bool SurvivorUITecla(int tecla)
+{
+	if (!SurvivorActivo())
+		return false;
+	if (ventana == Ventana::Ninguna) {
+		if (tecla == SDLK_V) {
+			ventana = Ventana::Stats;
+			seleccion = 0;
+			return true;
+		}
+		return false;
+	}
+	switch (tecla) {
+	case SDLK_LEFT:
+	case SDLK_UP:
+		MoverSeleccion(-1);
+		break;
+	case SDLK_RIGHT:
+	case SDLK_DOWN:
+		MoverSeleccion(1);
+		break;
+	case SDLK_RETURN:
+	case SDLK_KP_ENTER:
+	case SDLK_SPACE:
+		ConfirmarSeleccion();
+		break;
+	case SDLK_ESCAPE:
+	case SDLK_V:
+		if (ventana == Ventana::Stats)
+			ventana = Ventana::Ninguna;
+		break;
+	default:
+		if (tecla >= SDLK_1 && tecla <= SDLK_9) {
+			const int i = tecla - SDLK_1;
+			if (ventana == Ventana::Stats) {
+				seleccion = std::min(i, NumStats - 1);
+				SubirStat(i);
+			} else {
+				Elegir(i);
+			}
+		}
+		break;
+	}
+	return true;
+}
+
+} // namespace devilution

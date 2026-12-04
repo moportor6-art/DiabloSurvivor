@@ -33,6 +33,7 @@ set(libdevilutionx_SRCS
   tmsg.cpp
   towners.cpp
   track.cpp
+  survivor/survivor.cpp
 
   controls/axis_direction.cpp
   controls/controller_motion.cpp

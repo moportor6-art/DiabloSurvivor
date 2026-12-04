@@ -43,6 +43,7 @@
 #include "controls/plrctrls.h"
 #include "controls/remap_keyboard.h"
 #include "diablo.h"
+#include "survivor/survivor.hpp"
 #include "diablo_msg.hpp"
 #include "discord/discord.h"
 #include "doom.h"
@@ -756,6 +757,25 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 {
 	[[maybe_unused]] const Options &options = GetOptions();
 	StaticVector<ControllerButtonEvent, 4> ctrlEvents = ToControllerButtonEvents(event);
+	if (SurvivorUIActiva()) {
+		for (const ControllerButtonEvent ctrlEvent : ctrlEvents)
+			if (!ctrlEvent.up)
+				SurvivorUIBoton(ctrlEvent.button);
+		if (event.type == SDL_EVENT_KEY_DOWN) {
+			SurvivorUITecla(static_cast<int>(SDLC_EventKey(event)));
+		} else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+			MousePosition = { SDLC_EventButtonIntX(event), SDLC_EventButtonIntY(event) };
+			SurvivorUIClick(MousePosition);
+		} else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+			MousePosition = { SDLC_EventMotionIntX(event), SDLC_EventMotionIntY(event) };
+		}
+		if (ctrlEvents.size() > 0 || IsAnyOf(event.type, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_MOTION))
+			return; // el resto de eventos (ventana, salir) sigue su camino normal
+	}
+	if (event.type == SDL_EVENT_KEY_DOWN && !IsChatActive() && SurvivorUITecla(static_cast<int>(SDLC_EventKey(event))))
+		return;
+	if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && SurvivorUIClick({ SDLC_EventButtonIntX(event), SDLC_EventButtonIntY(event) }))
+		return;
 	for (const ControllerButtonEvent ctrlEvent : ctrlEvents) {
 		GameAction action;
 		if (HandleControllerButtonEvent(event, ctrlEvent, action) && action.type == GameActionType_SEND_KEY) {
@@ -1547,6 +1567,11 @@ void GameLogic()
 	if (!ProcessInput()) {
 		return;
 	}
+	if (SurvivorBloqueaJuego()) {
+		// Ventana de cartas o estadísticas abierta: el mundo se detiene.
+		RedrawViewport();
+		return;
+	}
 	if (gbProcessPlayers) {
 		gGameLogicStep = GameLogicStep::ProcessPlayers;
 		ProcessPlayers();
@@ -1565,6 +1590,7 @@ void GameLogic()
 		ProcessItems();
 		ProcessLightList();
 		ProcessVisionList();
+		SurvivorTick();
 	} else {
 		gGameLogicStep = GameLogicStep::ProcessTowners;
 		ProcessTowners();
@@ -2801,6 +2827,8 @@ bool StartGame(bool bNewGame, bool bSinglePlayer)
 		if (gbValidSaveFile && gbLoadGame) {
 			uMsg = WM_DIABLOADGAME;
 		}
+		if (uMsg == WM_DIABNEWGAME)
+			SurvivorNuevaPartida();
 		RunGameLoop(uMsg);
 		NetClose();
 		UnloadFonts();
@@ -3419,6 +3447,7 @@ std::expected<void, std::string> LoadGameLevelStandardLevel(bool firstflag, lvl_
 
 	if (leveltype != DTYPE_TOWN) {
 		RETURN_IF_ERROR(GetLevelMTypes());
+		RETURN_IF_ERROR(SurvivorTiposDeNivel());
 		InitThemes();
 		if (!HeadlessMode)
 			RETURN_IF_ERROR(LoadAllGFX());
@@ -3562,6 +3591,7 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 
 	UpdateMonsterLights();
 	UnstuckChargers();
+	SurvivorAlEntrarNivel();
 
 	LoadGameLevelLightVision();
 

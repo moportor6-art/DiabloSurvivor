@@ -23,6 +23,7 @@
 #include "utils/is_of.hpp"
 #include "utils/sdl_compat.h"
 #include "utils/ui_fwd.h"
+#include "survivor/survivor.hpp"
 
 namespace devilution {
 
@@ -195,6 +196,11 @@ void HandleTouchEvent(const SDL_Event &event)
 	}
 
 	SimulateMouseMovement(event);
+
+	if (IsFingerDown(event) && SurvivorUIClick(MousePosition))
+		return;
+	if (SurvivorUIActiva())
+		return; // con una ventana survivor abierta el toque no llega al juego
 
 	if (HandleGameMenuInteraction(event))
 		return;

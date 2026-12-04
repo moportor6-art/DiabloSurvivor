@@ -4,6 +4,7 @@
  * Implementation of functionality for rendering the dungeons, monsters and calling other render routines.
  */
 #include "engine/render/scrollrt.h"
+#include "survivor/survivor.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -1410,6 +1411,7 @@ void DrawView(const Surface &out, Point startPosition)
 	DrawDurIcon(out);
 
 	DrawLevelButton(out);
+	SurvivorDibujarHUD(out);
 
 	if (CharFlag) {
 		DrawChr(out);
@@ -1453,6 +1455,7 @@ void DrawView(const Surface &out, Point startPosition)
 
 	DrawControllerModifierHints(out);
 	DrawPlrMsg(out);
+	SurvivorDibujarVentana(out);
 	gmenu_draw(out);
 	doom_draw(out);
 	DrawInfoBox(out);

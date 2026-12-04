@@ -4,6 +4,7 @@
  * Implementation of the save game encoding functionality.
  */
 #include "pfile.h"
+#include "survivor/survivor.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -83,7 +84,7 @@ std::string GetSavePath(uint32_t saveNum, std::string_view savePrefix = {})
 	return StrCat(paths::PrefPath(), savePrefix,
 	    gbIsSpawn
 	        ? (gbIsMultiplayer ? "share_" : "spawn_")
-	        : (gbIsMultiplayer ? "multi_" : "single_"),
+	        : (gbIsMultiplayer ? "multi_" : (SurvivorActivo() ? "survivor_" : "single_")),
 	    saveNum,
 #ifdef UNPACKED_SAVES
 	    "_", ext, DIRECTORY_SEPARATOR_STR
@@ -97,7 +98,7 @@ std::string GetStashSavePath()
 {
 	const std::string_view ext = GetSaveExtension();
 	return StrCat(paths::PrefPath(),
-	    gbIsSpawn ? "stash_spawn" : "stash",
+	    gbIsSpawn ? "stash_spawn" : (SurvivorActivo() ? "stash_survivor" : "stash"),
 #ifdef UNPACKED_SAVES
 	    "_", ext, DIRECTORY_SEPARATOR_STR
 #else
@@ -539,6 +540,10 @@ void pfile_write_hero(SaveWriter &saveWriter, bool writeGameData)
 		SaveHotkeys(saveWriter, myPlayer);
 		SaveHeroItems(saveWriter, myPlayer);
 	}
+	if (SurvivorActivo()) {
+		const std::string datos = SurvivorSerializar();
+		saveWriter.WriteFile("survivor", reinterpret_cast<const std::byte *>(datos.data()), datos.size());
+	}
 }
 
 void RemoveAllInvalidItems(Player &player)
@@ -761,6 +766,7 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 	Player &player = Players[0];
 	CreatePlayer(player, heroinfo->heroclass);
 	CopyUtf8(player._pName, heroinfo->name, PlayerNameLength);
+	SurvivorNuevoHeroe();
 	PackPlayer(pkplr, player);
 	EncodeHero(saveWriter, &pkplr);
 	Game2UiPlayer(player, heroinfo, false);
@@ -800,7 +806,20 @@ void pfile_read_player_from_save(uint32_t saveNum, Player &player)
 	UnPackPlayer(pkplr, player);
 	LoadHeroItems(player);
 	RemoveAllInvalidItems(player);
+	pfile_survivor_cargar(saveNum);
 	CalcPlrInv(player, false);
+}
+
+void pfile_survivor_cargar(uint32_t saveNum)
+{
+	if (!SurvivorActivo())
+		return;
+	std::optional<SaveReader> archive = OpenSaveArchive(saveNum);
+	size_t largo = 0;
+	std::unique_ptr<std::byte[]> datos;
+	if (archive)
+		datos = ReadArchive(*archive, "survivor", &largo);
+	SurvivorDeserializar(datos.get(), datos != nullptr ? largo : 0);
 }
 
 void pfile_save_level()

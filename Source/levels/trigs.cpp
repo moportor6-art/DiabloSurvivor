@@ -4,6 +4,7 @@
  * Implementation of functionality for triggering events when the player enters an area.
  */
 #include "levels/trigs.h"
+#include "survivor/survivor.hpp"
 
 #include <cmath>
 #include <cstdint>
@@ -864,6 +865,8 @@ void CheckTriggers()
 				NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, { myPlayer.position.tile.x, myPlayer.position.tile.y + 1 });
 				myPlayer.Say(HeroSpeech::NotAChance);
 				InitDiabloMsg(EMSG_NOT_IN_SHAREWARE);
+			} else if (!SurvivorPuedeBajar()) {
+				NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, { myPlayer.position.tile.x, myPlayer.position.tile.y + 1 });
 			} else {
 				StartNewLvl(myPlayer, trigs[i]._tmsg, currlevel + 1);
 			}

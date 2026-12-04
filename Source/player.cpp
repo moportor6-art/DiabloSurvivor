@@ -48,6 +48,7 @@
 #include "objects.h"
 #include "options.h"
 #include "player.h"
+#include "survivor/survivor.hpp"
 #include "qol/autopickup.h"
 #include "qol/stash.h"
 #include "spells.h"
@@ -148,6 +149,7 @@ void StartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled)
 		skippedFrames = 2;
 	if (pmWillBeCalled)
 		skippedFrames += 1;
+	skippedFrames += static_cast<int8_t>(SurvivorPasosCaminar(player));
 	NewPlrAnim(player, player_graphic::Walk, dir, AnimationDistributionFlags::ProcessAnimationPending, skippedFrames);
 }
 
@@ -2375,7 +2377,9 @@ void NextPlrLevel(Player &player)
 		RedrawComponent(PanelDrawComponent::Mana);
 	}
 
-	if (ControlMode != ControlTypes::KeyboardAndMouse)
+	if (SurvivorActivo() && &player == MyPlayer)
+		SurvivorAlSubirNivel(player);
+	else if (ControlMode != ControlTypes::KeyboardAndMouse)
 		FocusOnCharInfo();
 
 	CalcPlrInv(player, true);

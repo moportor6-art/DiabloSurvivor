@@ -4,6 +4,7 @@
  * Implementation of item functionality.
  */
 #include "items.h"
+#include "survivor/survivor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2895,6 +2896,11 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 		}
 	}
 
+	{
+		int vidaSurvivor = 0;
+		SurvivorBonosObjetos(player, vidaSurvivor, bonusAc, dam, fireRes, lightRes, magicRes);
+		life += Fixed26_6::fromInt(vidaSurvivor);
+	}
 	CalcPlrDamage(player, minDamage, maxDamage);
 	CalcPlrPrimaryStats(player, strength, magic, dexterity, vitality);
 	player._pIAC = ac;

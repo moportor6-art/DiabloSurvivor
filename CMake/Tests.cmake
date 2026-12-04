@@ -49,6 +49,7 @@ set(tests
   scrollrt_test
   shrines_test
   stores_test
+  survivor_test
   tile_properties_test
   timedemo_test
   town_registry_test

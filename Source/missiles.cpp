@@ -4,6 +4,7 @@
  * Implementation of missile functionality.
  */
 #include "missiles.h"
+#include "survivor/survivor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -315,6 +316,8 @@ bool MonsterMHit(const Player &player, Monster &monster, int mindam, int maxdam,
 		if (monster.data().monsterClass == MonsterClass::Demon && HasAnyOf(player._pIFlags, ItemSpecialEffect::TripleDemonDamage))
 			dam *= 3;
 	}
+	if (!(missileData.isArrow() && damageType == DamageType::Physical))
+		dam = SurvivorEscalarDano(player, monster, dam); // las flechas ya suman el Poder en _pIBonusDam
 	const bool resist = monster.isResistant(t, damageType);
 	if (!shift)
 		dam <<= 6;

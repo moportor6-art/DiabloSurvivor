@@ -1,9 +1,10 @@
 name: Windows MinGW x64
 
 on:
+  workflow_dispatch:
   push:
     branches:
-      - master
+      - main
     paths-ignore:
       - '*.md'
       - 'docs/**'
@@ -46,7 +47,7 @@ jobs:
       if: ${{ !env.ACT }}
       uses: actions/upload-artifact@v7
       with:
-        name: devilutionx_x64.zip
+        name: DiabloSurvivor-windows-x64
         path: build/devilutionx.zip
 
     - name: Move artifacts to new folder and split exe and other data into two folders

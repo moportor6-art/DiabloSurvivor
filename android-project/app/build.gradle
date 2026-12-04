@@ -11,7 +11,7 @@ android {
 	compileSdk 35
 	defaultConfig {
 		if (buildAsApplication) {
-			applicationId "org.diasurgical.devilutionx"
+			applicationId "com.moportor.diablosurvivor"
 		}
 		minSdkVersion 21
 		targetSdkVersion 35
@@ -20,13 +20,12 @@ android {
 		externalNativeBuild {
 			cmake {
 				arguments "-DANDROID_STL=c++_static"
-				abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+				abiFilters 'armeabi-v7a', 'arm64-v8a'
 			}
 		}
 	}
 	buildTypes {
 		debug {
-			applicationIdSuffix ".dev"
 		}
 		release {
 			minifyEnabled false

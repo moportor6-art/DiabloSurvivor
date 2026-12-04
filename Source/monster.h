@@ -530,6 +530,10 @@ void LoadDeltaSpawnedMonster(size_t typeIndex, size_t monsterId, uint32_t seed, 
 void InitializeSpawnedMonster(Point position, Direction dir, size_t typeIndex, size_t monsterId, uint32_t seed, uint8_t golemOwnerPlayerId, int16_t golemSpellLevel);
 void AddDoppelganger(Monster &monster);
 void ApplyMonsterDamage(DamageType damageType, Monster &monster, Fixed26_6 damage);
+/** Modo Survivor: casilla libre (y fuera de la vista del jugador si se pide). */
+bool SurvivorPuedeAparecer(Point position, bool fueraDeVista);
+/** Modo Survivor: coloca un monstruo único (jefe de brecha) cuyo tipo ya está cargado en el nivel. */
+Monster *SurvivorColocarUnico(UniqueMonsterType uniqueType, Point position);
 void MonsterReducePlayerAttribute(Monster &monster, Player &player);
 bool M_Talker(const Monster &monster);
 void M_StartStand(Monster &monster, Direction md);

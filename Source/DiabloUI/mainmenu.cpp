@@ -50,6 +50,7 @@ void MainmenuEsc()
 
 void MainmenuLoad(const char *name)
 {
+	vecMenuItems.push_back(std::make_unique<UiListItem>(std::string_view("Survivor"), MAINMENU_SURVIVOR));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Single Player"), MAINMENU_SINGLE_PLAYER));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Multi Player"), MAINMENU_MULTIPLAYER));
 	vecMenuItems.push_back(std::make_unique<UiListItem>(_("Settings"), MAINMENU_SETTINGS));

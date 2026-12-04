@@ -1,9 +1,10 @@
 name: Linux x64 Tests
 
 on:
+  workflow_dispatch:
   push:
     branches:
-      - master
+      - main
     paths-ignore:
       - '*.md'
       - 'docs/**'

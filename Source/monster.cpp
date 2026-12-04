@@ -4,6 +4,7 @@
  * Implementation of monster functionality, AI, actions, spawning, loading, etc.
  */
 #include "monster.h"
+#include "survivor/survivor.hpp"
 
 #include <algorithm>
 #include <array>
@@ -939,7 +940,7 @@ void SpawnLoot(Monster &monster, bool sendmsg)
 		CreateMagicWeapon(monster.position.tile, ItemType::Staff, ICURS_WAR_STAFF, sendmsg, false);
 		CreateMagicWeapon(monster.position.tile, ItemType::Bow, ICURS_LONG_WAR_BOW, sendmsg, false);
 		CreateSpellBook(monster.position.tile, SpellID::Apocalypse, sendmsg, false);
-	} else if (!monster.isPlayerMinion()) {
+	} else if (!monster.isPlayerMinion() && SurvivorPermiteBotin(monster)) {
 		SpawnItem(monster, monster.position.tile, sendmsg);
 	}
 }
@@ -3779,6 +3780,27 @@ std::expected<void, std::string> SetMapMonsters(const uint16_t *dunData, Point s
 	return {};
 }
 
+bool SurvivorPuedeAparecer(Point position, bool fueraDeVista)
+{
+	if (fueraDeVista)
+		return CanPlaceMonster(position) && IsTileAvailable(position);
+	return InDungeonBounds(position) && !TileContainsSetPiece(position) && IsTileAvailable(position);
+}
+
+Monster *SurvivorColocarUnico(UniqueMonsterType uniqueType, Point position)
+{
+	const UniqueMonsterData &uniqueMonsterData = UniqueMonstersData[static_cast<size_t>(uniqueType)];
+	const size_t typeIndex = GetMonsterTypeIndex(uniqueMonsterData.mtype);
+	if (typeIndex == LevelMonsterTypeCount)
+		return nullptr;
+	Monster *monster = AddMonster(position, Direction::South, typeIndex, true);
+	if (monster == nullptr)
+		return nullptr;
+	if (!PrepareUniqueMonst(*monster, uniqueType, typeIndex, 0, uniqueMonsterData))
+		return nullptr;
+	return monster;
+}
+
 Monster *AddMonster(Point position, Direction dir, size_t typeIndex, bool inMap)
 {
 	if (ActiveMonsterCount < MaxMonsters) {
@@ -4013,6 +4035,7 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg)
 	SetRndSeed(monster.rndItemSeed);
 
 	SpawnLoot(monster, sendmsg);
+	SurvivorAlMorirMonstruo(monster, sendmsg);
 
 	if (monster.type().type == MT_DIABLO)
 		DiabloDeath(monster, true);

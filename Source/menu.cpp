@@ -23,6 +23,7 @@
 #include "movie.h"
 #include "options.h"
 #include "pfile.h"
+#include "survivor/survivor.hpp"
 #include "storm/storm_net.hpp"
 #include "utils/language.h"
 
@@ -173,11 +174,15 @@ void mainmenu_loop()
 		switch (menu) {
 		case MAINMENU_NONE:
 			break;
+		case MAINMENU_SURVIVOR:
 		case MAINMENU_SINGLE_PLAYER:
+			// Survivor usa sus propias partidas guardadas (survivor_N.sv); "Un jugador" es el Diablo clásico.
+			SurvivorModoElegido = menu == MAINMENU_SURVIVOR;
 			if (!InitSinglePlayerMenu())
 				done = true;
 			break;
 		case MAINMENU_MULTIPLAYER:
+			SurvivorModoElegido = false;
 			if (!InitMultiPlayerMenu())
 				done = true;
 			break;

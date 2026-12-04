@@ -123,6 +123,8 @@ uint32_t pfile_ui_get_first_unused_save_num();
 bool pfile_ui_save_create(_uiheroinfo *heroinfo);
 bool pfile_delete_save(_uiheroinfo *heroInfo);
 void pfile_read_player_from_save(uint32_t saveNum, Player &player);
+/** Modo Survivor: carga skills, estadísticas y pisos del héroe. */
+void pfile_survivor_cargar(uint32_t saveNum);
 void pfile_save_level();
 std::expected<void, std::string> pfile_convert_levels();
 void pfile_remove_temp_files();

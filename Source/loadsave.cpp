@@ -2719,6 +2719,7 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 	}
 
 	gbIsHellfireSaveGame = gbIsHellfire;
+	pfile_survivor_cargar(gSaveNumber);
 	return {};
 }
 

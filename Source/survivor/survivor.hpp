@@ -12,6 +12,7 @@
 #include <expected>
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "controls/controller_buttons.h"
 #include "engine/point.hpp"
@@ -46,6 +47,10 @@ bool SurvivorPuedeBajar();
 bool SurvivorSinMonstruosIniciales();
 /** Lanza la definitiva de la clase si está cargada (E, botón del HUD o L3). */
 bool SurvivorDefinitiva();
+/** Valor de balance de txtdata/survivor/ajustes.tsv (o el de fábrica). */
+int SurvivorAjuste(std::string_view clave);
+/** Avisa al actualizador de Android que el juego llegó al menú (si no, la próxima vez vuelve a la versión anterior). */
+void SurvivorMarcarArranque();
 /** Atajos de Tristram y zonas de Hellfire (Colmena, Cripta) que abre el progreso survivor. */
 bool SurvivorZonaAbierta(int tipoDungeon);
 int SurvivorEscalarDano(const Player &player, const Monster &monster, int dano);
@@ -58,6 +63,8 @@ bool SurvivorUIActiva();
 void SurvivorDibujarHUD(const Surface &out);
 void SurvivorDibujarVentana(const Surface &out);
 bool SurvivorUIClick(Point posicion);
+/** Arrastrar (1) o soltar (2) en el editor de interfaz. */
+bool SurvivorUIPuntero(int tipo, Point posicion);
 void SurvivorUIBoton(ControllerButton boton);
 bool SurvivorUITecla(int tecla);
 

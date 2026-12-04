@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <expected>
 #include <functional>
@@ -761,6 +762,19 @@ void LoadModArchives(std::span<const std::string_view> modnames)
 #ifndef UNPACKED_MPQS
 			hasLooseOverride[i] = true;
 #endif
+		}
+	}
+	{
+		// Diablo Survivor: archivos de datos bajados por el actualizador de Android (actualizacion/activa.txt dice cuál
+		// capa está activa). Van después de los mods (Hellfire sigue mandando en lo suyo) y antes que el resto.
+		const std::string raiz = StrCat(paths::PrefPath(), "actualizacion" DIRECTORY_SEPARATOR_STR);
+		if (FILE *f = OpenFile(StrCat(raiz, "activa.txt").c_str(), "rb")) {
+			char nombre[64] = {};
+			const bool leido = std::fscanf(f, "%63s", nombre) == 1;
+			std::fclose(f);
+			const std::string capa = StrCat(raiz, nombre, DIRECTORY_SEPARATOR_STR);
+			if (leido && std::string_view(nombre).find("..") == std::string_view::npos && DirectoryExists(capa))
+				OverridePaths.emplace_back(capa);
 		}
 	}
 	OverridePaths.emplace_back(paths::PrefPath());

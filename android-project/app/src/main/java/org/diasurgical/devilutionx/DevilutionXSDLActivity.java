@@ -5,12 +5,15 @@ import android.graphics.Insets;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.widget.Toast;
 
 import org.libsdl.app.SDLActivity;
 
@@ -20,6 +23,9 @@ import java.util.Locale;
 public class DevilutionXSDLActivity extends SDLActivity {
 	private ExternalFilesManager fileManager;
 	private boolean noExit;
+	/** Actualizador de Diablo Survivor (lo llama el juego por JNI desde la ventana de estadísticas). */
+	private static Updater updater;
+	private static DevilutionXSDLActivity instancia;
 
 	protected void onCreate(Bundle savedInstanceState) {
 		// windowSoftInputMode=adjustPan stopped working
@@ -35,7 +41,30 @@ public class DevilutionXSDLActivity extends SDLActivity {
 
 		migrateSaveGames();
 
+		// Antes de arrancar el juego: decide qué capa de datos actualizados usa (o vuelve atrás si falló).
+		updater = new Updater(this, fileManager.getExternalFilesDirectory());
+		final String aviso = updater.prepare();
+		instancia = this;
+
 		super.onCreate(savedInstanceState);
+
+		if (aviso != null)
+			Toast.makeText(this, aviso, Toast.LENGTH_LONG).show();
+		// Busca versiones nuevas unos segundos después de abrir, sin estorbar el arranque.
+		new Handler(Looper.getMainLooper()).postDelayed(() -> {
+			if (!isFinishing() && !isMissingGameData())
+				updater.check(false);
+		}, 4000);
+	}
+
+	/**
+	 * Lo llama el juego por JNI (botón Actualizaciones de la ventana de estadísticas survivor).
+	 */
+	public static void buscarActualizaciones() {
+		final DevilutionXSDLActivity a = instancia;
+		if (a == null || updater == null)
+			return;
+		a.runOnUiThread(() -> updater.check(true));
 	}
 
 	/**

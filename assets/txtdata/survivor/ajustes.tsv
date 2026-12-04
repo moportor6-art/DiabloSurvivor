@@ -1,0 +1,20 @@
+clave	valor	descripcion
+oleadas_por_piso	3	Oleadas que hay que superar en cada piso antes de la brecha
+meta_base	12	Muertes que pide la primera oleada del piso 0
+meta_por_piso	2	Muertes extra por cada piso de profundidad
+meta_por_oleada	6	Muertes extra por cada oleada siguiente del mismo piso
+espera_oleada_ticks	40	Ticks entre grupos de monstruos (20 ticks = 1 s)
+espera_menos_por_piso	2	Ticks menos de espera por piso
+espera_menos_por_oleada	5	Ticks menos de espera por oleada
+espera_minima_ticks	10	Espera mínima entre grupos
+descanso_entre_oleadas_s	4	Segundos de respiro entre oleadas
+inicio_de_piso_s	3	Segundos antes de la primera oleada al llegar a un piso
+invasion_s	90	Segundos de brecha antes de la invasión
+carga_definitiva	50	Muertes para cargar la definitiva
+prob_anomalia	40	Probabilidad (%) de que una brecha traiga anomalía
+prob_eco	35	Probabilidad (%) de que salga el Eco del caído
+botin_oleada	25	Probabilidad (%) de que un monstruo de oleada suelte botín
+suerte_por_punto	2	Probabilidad (%) de objeto extra por punto de Suerte
+tope_monstruos_base	35	Monstruos vivos máximos en el piso 0
+tope_monstruos_por_piso	5	Monstruos vivos extra por piso
+duracion_furia_s	8	Segundos que dura la Furia del Guerrero

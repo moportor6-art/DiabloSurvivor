@@ -34,6 +34,7 @@ set(libdevilutionx_SRCS
   towners.cpp
   track.cpp
   survivor/survivor.cpp
+  survivor/interfaz.cpp
 
   controls/axis_direction.cpp
   controls/controller_motion.cpp

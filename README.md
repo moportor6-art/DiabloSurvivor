@@ -61,6 +61,19 @@ copia también `hellfire.mpq`, `hfmonk.mpq`, `hfmusic.mpq` y `hfvoice.mpq`; al a
   - **Reliquia**: Corazón de brecha, Ojo del vacío, Reloj roto, Cáliz de sangre, Corona del errante, Prisma,
     Ojo de halcón, Ancla y Espejo.
 
+### Móvil
+
+- Botones táctiles survivor junto a los de acción: **DEF** (definitiva, con su barra de carga) y **STATS**
+  (estadísticas, muestra los puntos pendientes). La lista de skills se acomoda debajo del menú táctil.
+- **Editar interfaz** (botón en la ventana de estadísticas, como en Brechas): arrastra con el dedo cualquier pieza
+  (cruceta, botones de acción, pociones, menú, DEF, STATS, cuadro del piso y lista de skills); con la barra de arriba
+  la agrandas o achicas, cambias su opacidad, la ocultas o la reinicias. Se guarda en `survivor_interfaz.ini`.
+- **Actualizaciones** (como en Brechas): al abrir, la app busca la última versión publicada en GitHub. Si solo
+  cambiaron datos del juego (balance survivor, tablas de monstruos, objetos, hechizos…), baja **solo esos archivos**
+  y se reinicia; si cambió el código, baja la APK completa y Android la instala encima. Si una versión nueva no llega
+  al menú, al siguiente inicio vuelve sola a la anterior. También se puede buscar a mano desde la ventana de
+  estadísticas (botón *Actualizaciones*). El balance survivor está en `assets/txtdata/survivor/ajustes.tsv`.
+
 ### Controles en las ventanas survivor
 
 - **Ratón / táctil**: toca la carta o el `[+]` de la estadística.

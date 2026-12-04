@@ -5,7 +5,10 @@
 
 #include "multi.h"
 #include "player.h"
+#include "survivor/interfaz.hpp"
 #include "survivor/survivor.hpp"
+#include "utils/display.h"
+#include "utils/paths.h"
 
 namespace devilution {
 namespace {
@@ -84,6 +87,37 @@ TEST(Survivor, SinModoNoHayBonos)
 	EXPECT_EQ(vida + armadura + dano + rf + rr + rm, 0);
 	EXPECT_TRUE(SurvivorPuedeBajar());
 	EXPECT_FALSE(SurvivorBloqueaJuego());
+}
+
+TEST(Survivor, AjustesDelArchivo)
+{
+	// El archivo de assets trae los mismos valores que los de fábrica; una clave desconocida da 0.
+	EXPECT_EQ(SurvivorAjuste("oleadas_por_piso"), 3);
+	EXPECT_EQ(SurvivorAjuste("carga_definitiva"), 50);
+	EXPECT_EQ(SurvivorAjuste("invasion_s"), 90);
+	EXPECT_EQ(SurvivorAjuste("no_existe"), 0);
+}
+
+TEST(Survivor, EditorDeInterfazArrastra)
+{
+	paths::SetPrefPath(::testing::TempDir());
+	gnScreenWidth = 640;
+	gnScreenHeight = 480;
+	InterfazTomarBase();
+	const Displacement antes = InterfazDesplazamiento(PiezaUI::Definitiva);
+	const Circle boton = InterfazBoton(PiezaUI::Definitiva);
+	ASSERT_GT(boton.radius, 0);
+	EditorAbrir();
+	EXPECT_TRUE(EditorActivo());
+	const Point dentro = boton.position + Displacement { boton.radius - 2, 0 };
+	EXPECT_TRUE(EditorPuntero(0, dentro));
+	EXPECT_TRUE(EditorPuntero(1, dentro + Displacement { 30, 10 }));
+	EXPECT_TRUE(EditorPuntero(2, dentro + Displacement { 30, 10 }));
+	const Displacement esperado = antes + Displacement { 30, 10 };
+	EXPECT_EQ(InterfazDesplazamiento(PiezaUI::Definitiva), esperado);
+	EditorCerrar();
+	EXPECT_FALSE(EditorActivo());
+	EXPECT_FALSE(EditorPuntero(0, dentro)); // cerrado: no se come los toques
 }
 
 } // namespace

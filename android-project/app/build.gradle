@@ -15,8 +15,11 @@ android {
 		}
 		minSdkVersion 21
 		targetSdkVersion 35
-		versionCode 29
-		versionName project.file('../../VERSION').text.trim()
+		// En GitHub Actions cada compilación es una versión nueva (build-N) que el actualizador instala encima.
+		def numeroBuild = project.hasProperty('numeroBuild') ? project.property('numeroBuild').toInteger() : 0
+		versionCode 1000 + numeroBuild
+		versionName project.file('../../VERSION').text.trim() + " (build ${numeroBuild})"
+		buildConfigField "int", "NUMERO_BUILD", "${numeroBuild}"
 		externalNativeBuild {
 			cmake {
 				arguments "-DANDROID_STL=c++_static"
@@ -24,12 +27,23 @@ android {
 			}
 		}
 	}
+	// Clave de firma fija: cada versión se instala encima de la anterior sin desinstalar (como en Brechas).
+	signingConfigs {
+		fija {
+			storeFile file('survivor.keystore')
+			storePassword 'diablosurvivor'
+			keyAlias 'diablosurvivor'
+			keyPassword 'diablosurvivor'
+		}
+	}
 	buildTypes {
 		debug {
+			signingConfig signingConfigs.fija
 		}
 		release {
 			minifyEnabled false
 			proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+			signingConfig signingConfigs.fija
 		}
 	}
 	namespace 'org.diasurgical.devilutionx'

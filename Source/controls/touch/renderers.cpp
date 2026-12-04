@@ -1,4 +1,5 @@
 #include "controls/touch/renderers.h"
+#include "survivor/interfaz.hpp"
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_surface.h>
@@ -31,6 +32,7 @@ namespace devilution {
 
 namespace {
 
+uint8_t AlfaPieza = 255; // opacidad de la pieza que se está dibujando (editor de interfaz)
 VirtualGamepadRenderer Renderer(&VirtualGamepadState);
 
 VirtualGamepadButtonType GetAttackButtonType(bool isPressed)
@@ -216,6 +218,7 @@ void RenderVirtualGamepad(SDL_Renderer *renderer)
 	const RenderFunction renderFunction = [renderer](const ButtonTexture &art, SDL_Rect *src, SDL_Rect *dst) {
 		if (art.texture == nullptr)
 			return;
+		SDL_SetTextureAlphaMod(art.texture.get(), AlfaPieza); // opacidad elegida en el editor de interfaz
 
 #ifdef USE_SDL3
 		SDL_FRect fsrc, fdst;
@@ -238,6 +241,7 @@ void RenderVirtualGamepad(SDL_Surface *surface)
 	const RenderFunction renderFunction = [surface](const ButtonTexture &art, SDL_Rect *src, SDL_Rect *dst) {
 		if (art.surface == nullptr)
 			return;
+		SDL_SetSurfaceAlphaMod(art.surface.get(), AlfaPieza);
 
 #ifdef USE_SDL3
 		if (!SDL_BlitSurfaceScaled(art.surface.get(), src, surface, dst, SDL_SCALEMODE_LINEAR))
@@ -275,20 +279,30 @@ void VirtualGamepadRenderer::Render(RenderFunction renderFunction)
 	if (CurrentEventHandler == DisableInputEventHandler)
 		return;
 
-	primaryActionButtonRenderer.Render(renderFunction, buttonArt);
-	secondaryActionButtonRenderer.Render(renderFunction, buttonArt);
-	spellActionButtonRenderer.Render(renderFunction, buttonArt);
-	cancelButtonRenderer.Render(renderFunction, buttonArt);
-	healthButtonRenderer.Render(renderFunction, buttonArt);
-	manaButtonRenderer.Render(renderFunction, buttonArt);
-
-	healthButtonRenderer.RenderPotion(renderFunction, potionArt);
-	manaButtonRenderer.RenderPotion(renderFunction, potionArt);
+	// Cada pieza con la opacidad del editor de interfaz survivor (0 = oculta).
+	auto conAlfa = [](PiezaUI pieza, auto &&dibujar) {
+		AlfaPieza = InterfazAlfa(pieza);
+		if (AlfaPieza > 0)
+			dibujar();
+	};
+	conAlfa(PiezaUI::Primario, [&] { primaryActionButtonRenderer.Render(renderFunction, buttonArt); });
+	conAlfa(PiezaUI::Secundario, [&] { secondaryActionButtonRenderer.Render(renderFunction, buttonArt); });
+	conAlfa(PiezaUI::Hechizo, [&] { spellActionButtonRenderer.Render(renderFunction, buttonArt); });
+	conAlfa(PiezaUI::Cancelar, [&] { cancelButtonRenderer.Render(renderFunction, buttonArt); });
+	conAlfa(PiezaUI::PocionVida, [&] {
+		healthButtonRenderer.Render(renderFunction, buttonArt);
+		healthButtonRenderer.RenderPotion(renderFunction, potionArt);
+	});
+	conAlfa(PiezaUI::PocionMana, [&] {
+		manaButtonRenderer.Render(renderFunction, buttonArt);
+		manaButtonRenderer.RenderPotion(renderFunction, potionArt);
+	});
 
 	if (leveltype != DTYPE_TOWN)
-		standButtonRenderer.Render(renderFunction, buttonArt);
-	directionPadRenderer.Render(renderFunction);
-	menuPanelRenderer.Render(renderFunction);
+		conAlfa(PiezaUI::Quieto, [&] { standButtonRenderer.Render(renderFunction, buttonArt); });
+	conAlfa(PiezaUI::Cruceta, [&] { directionPadRenderer.Render(renderFunction); });
+	conAlfa(PiezaUI::Menu, [&] { menuPanelRenderer.Render(renderFunction); });
+	AlfaPieza = 255;
 }
 
 void VirtualMenuPanelRenderer::Render(RenderFunction renderFunction)

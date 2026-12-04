@@ -10,6 +10,7 @@
 #include "controls/touch/event_handlers.h"
 #include "controls/touch/gamepad.h"
 #include "panels/quest_log.hpp"
+#include "survivor/interfaz.hpp"
 #include "utils/display.h"
 #include "utils/ui_fwd.h"
 
@@ -191,6 +192,8 @@ void InitializeVirtualGamepad()
 	manaButtonArea.position.y = directionPad.area.position.y - (directionPadSize + padButtonSize + padButtonSpacing) / 2;
 	manaButtonArea.radius = padButtonSize / 2;
 	manaButton.isUsable = []() { return !CharFlag && !QuestLogIsOpen; };
+
+	InterfazTomarBase(); // editor de interfaz survivor: guarda las posiciones de fábrica y aplica las del jugador
 }
 
 void ActivateVirtualGamepad()

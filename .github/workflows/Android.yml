@@ -18,6 +18,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write   # para publicar cada versión (la busca el actualizador de la app)
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -48,17 +51,42 @@ jobs:
         key: ${{ github.workflow }}-v6-${{ github.sha }}
         restore-keys: ${{ github.workflow }}-v6-
 
+    - name: Manifiesto del contenido (va dentro de la APK)
+      run: python3 .github/scripts/manifiesto.py ${{ github.run_number }} ${{ github.sha }} android-project/app/src/main/assets/contenido-base.json
+
     - name: Build
       working-directory: ${{github.workspace}}
       shell: bash
-      run: cd android-project && ./gradlew assembleDebug
+      run: cd android-project && ./gradlew assembleRelease -PnumeroBuild=${{ github.run_number }}
+
+    - name: Preparar la publicación
+      run: |
+        APK=DiabloSurvivor-build-${{ github.run_number }}.apk
+        cp android-project/app/build/outputs/apk/release/app-release.apk "$APK"
+        python3 .github/scripts/manifiesto.py --apk "$APK" android-project/app/src/main/assets/contenido-base.json contenido.json
+        git log -1 --pretty=%B > notas.md
+        echo "APK=$APK" >> "$GITHUB_ENV"
 
     - name: Upload-Package
       if: ${{ !env.ACT }}
       uses: actions/upload-artifact@v7
       with:
         name: DiabloSurvivor-android-apk
-        path: android-project/app/build/outputs/apk/debug/app-debug.apk
+        path: ${{ env.APK }}
+
+    # Cada compilación de main se publica como versión: la app la encuentra y se actualiza sola
+    - name: Publicar versión
+      if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: build-${{ github.run_number }}
+        name: Diablo Survivor · build ${{ github.run_number }}
+        body_path: notas.md
+        target_commitish: ${{ github.sha }}
+        make_latest: true
+        files: |
+          ${{ env.APK }}
+          contenido.json
 
     - name: Clean up artifacts
       run: rm -rf android-project/app/build/outputs

@@ -163,6 +163,7 @@ void mainmenu_loop()
 
 	RefreshMusic();
 	done = false;
+	SurvivorMarcarArranque(); // el actualizador de Android sabe así que la versión nueva llegó al menú
 
 	do {
 		_mainmenu_selections menu = MAINMENU_NONE;

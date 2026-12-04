@@ -24,6 +24,7 @@
 #include "utils/sdl_compat.h"
 #include "utils/ui_fwd.h"
 #include "survivor/survivor.hpp"
+#include "survivor/interfaz.hpp"
 
 namespace devilution {
 
@@ -186,6 +187,13 @@ bool IsDeactivateEvent(const SDL_Event &event)
 void HandleTouchEvent(const SDL_Event &event)
 {
 	SetPointAndClick(false);
+
+	if (EditorActivo() && (IsFingerDown(event) || IsFingerUp(event) || IsFingerMotion(event))) {
+		// Con el editor de interfaz abierto los toques mueven piezas: no llegan a la cruceta ni a los botones.
+		const int tipo = IsFingerDown(event) ? 0 : (IsFingerMotion(event) ? 1 : 2);
+		EditorPuntero(tipo, ScaleToScreenCoordinates(event.tfinger.x, event.tfinger.y));
+		return;
+	}
 
 	if (Handler.Handle(event)) {
 		return;

@@ -768,6 +768,10 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 			SurvivorUIClick(MousePosition);
 		} else if (event.type == SDL_EVENT_MOUSE_MOTION) {
 			MousePosition = { SDLC_EventMotionIntX(event), SDLC_EventMotionIntY(event) };
+			SurvivorUIPuntero(1, MousePosition);
+		} else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+			MousePosition = { SDLC_EventButtonIntX(event), SDLC_EventButtonIntY(event) };
+			SurvivorUIPuntero(2, MousePosition);
 		}
 		if (ctrlEvents.size() > 0 || IsAnyOf(event.type, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP, SDL_EVENT_MOUSE_MOTION))
 			return; // el resto de eventos (ventana, salir) sigue su camino normal

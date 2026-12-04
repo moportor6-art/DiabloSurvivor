@@ -6,6 +6,7 @@
  * trigs.cpp, scrollrt.cpp) llaman a estas funciones solo cuando SurvivorActivo() es verdadero.
  */
 #include "survivor/survivor.hpp"
+#include "survivor/interfaz.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,6 +27,10 @@
 #include "utils/sdl_compat.h"
 
 #include "control/control.hpp"
+#include "controls/control_mode.hpp"
+#ifndef USE_SDL1
+#include "controls/touch/gamepad.h"
+#endif
 #include "diablo.h"
 #include "effects.h"
 #include "engine/backbuffer_state.hpp"
@@ -47,11 +52,17 @@
 #include "tables/monstdat.h"
 #include "tables/spelldat.h"
 #include "tables/textdat.h"
+#include "data/file.hpp"
+#include "data/iterators.hpp"
 #include "utils/file_util.h"
 #include "utils/paths.h"
 #include "utils/str_cat.hpp"
 
 namespace devilution {
+
+#if defined(__ANDROID__) && !defined(TERMUX)
+void AndroidBuscarActualizaciones(); // platform/android/android.cpp
+#endif
 
 bool SurvivorModoElegido = false;
 
@@ -62,7 +73,78 @@ constexpr int MaxSkills = 6;
 constexpr int MaxSinergias = 3;
 constexpr int MaxPisos = 25;
 constexpr uint8_t VersionGuardado = 2;
-constexpr int OleadasPorPiso = 3;
+
+/**
+ * Ajustes de balance. Se leen de txtdata/survivor/ajustes.tsv (va en devilutionx.mpq): así el actualizador
+ * de Android puede cambiar el balance bajando solo ese archivo, sin reinstalar la APK.
+ * Si el archivo falta o trae un valor raro, se usa el de aquí.
+ */
+struct Ajuste {
+	const char *clave;
+	int valor;
+	int min;
+	int max;
+};
+
+std::array<Ajuste, 19> Ajustes { {
+	{ "oleadas_por_piso", 3, 1, 10 },
+	{ "meta_base", 12, 1, 500 },
+	{ "meta_por_piso", 2, 0, 50 },
+	{ "meta_por_oleada", 6, 0, 100 },
+	{ "espera_oleada_ticks", 40, 4, 400 },
+	{ "espera_menos_por_piso", 2, 0, 20 },
+	{ "espera_menos_por_oleada", 5, 0, 40 },
+	{ "espera_minima_ticks", 10, 2, 200 },
+	{ "descanso_entre_oleadas_s", 4, 0, 60 },
+	{ "inicio_de_piso_s", 3, 0, 60 },
+	{ "invasion_s", 90, 10, 1000 },
+	{ "carga_definitiva", 50, 5, 1000 },
+	{ "prob_anomalia", 40, 0, 100 },
+	{ "prob_eco", 35, 0, 100 },
+	{ "botin_oleada", 25, 0, 100 },
+	{ "suerte_por_punto", 2, 0, 20 },
+	{ "tope_monstruos_base", 35, 5, 180 },
+	{ "tope_monstruos_por_piso", 5, 0, 20 },
+	{ "duracion_furia_s", 8, 1, 60 },
+} };
+
+int Aj(std::string_view clave)
+{
+	for (const Ajuste &a : Ajustes)
+		if (clave == a.clave)
+			return a.valor;
+	return 0;
+}
+
+void CargarAjustes()
+{
+	static bool cargados = false;
+	if (cargados)
+		return;
+	cargados = true;
+	std::expected<DataFile, DataFile::Error> archivo = DataFile::load("txtdata\\survivor\\ajustes.tsv");
+	if (!archivo)
+		return; // sin archivo: valores de fábrica
+	for (DataFileRecord registro : *archivo) {
+		FieldIterator campo = registro.begin();
+		if (campo == registro.end())
+			continue;
+		const std::string clave { (*campo).value() };
+		++campo;
+		if (campo == registro.end())
+			continue;
+		int valor = 0;
+		if (!(*campo).parseInt(valor).has_value())
+			continue;
+		for (Ajuste &a : Ajustes)
+			if (clave == a.clave)
+				a.valor = std::clamp(valor, a.min, a.max);
+	}
+}
+
+#define OleadasPorPiso Aj("oleadas_por_piso")
+#define CargaDefinitiva Aj("carga_definitiva")
+#define TicksInvasion (Aj("invasion_s") * TicksPorSegundo)
 
 // ─────────────────────────── Estadísticas survivor ───────────────────────────
 
@@ -260,7 +342,7 @@ Piso *PisoActual()
 
 int MetaOleada(int oleada)
 {
-	int meta = 12 + currlevel * 2 + oleada * 6;
+	int meta = Aj("meta_base") + currlevel * Aj("meta_por_piso") + oleada * Aj("meta_por_oleada");
 	if (TieneReliquia(RelojRoto))
 		meta = meta * 7 / 10;
 	return meta;
@@ -271,14 +353,12 @@ Point ultimaPosicion {};
 int ticksQuieto = 0;
 
 // Definitiva (de Brechas): se carga matando y se lanza con E, tocando su botón o con L3.
-constexpr int CargaDefinitiva = 50;
 int cargaDefinitiva = 0;
 int furiaTicks = 0;      // Furia del Guerrero / Bárbaro
 int vendavalPulsos = 0;  // Vendaval del Monje
 int tickPulso = 0;
 
 // Brecha en curso (no se guarda)
-constexpr int TicksInvasion = 90 * TicksPorSegundo;
 int ticksBrecha = 0;
 bool invadida = false;
 bool brechaEco = false;
@@ -631,7 +711,7 @@ bool LanzarDefinitiva(Player &player)
 	const Point yo = player.position.tile;
 	switch (player._pClass) {
 	case HeroClass::Warrior:
-		furiaTicks = 8 * TicksPorSegundo; // 8 s girando con el arma
+		furiaTicks = Aj("duracion_furia_s") * TicksPorSegundo; // girando con el arma
 		break;
 	case HeroClass::Rogue:
 		for (int vuelta = 0; vuelta < 2; vuelta++)
@@ -684,7 +764,7 @@ void ProcesarDefinitiva(Player &player)
 
 int TopeMonstruos()
 {
-	return std::min<int>(static_cast<int>(MaxMonsters) - 20, 35 + currlevel * 5);
+	return std::min<int>(static_cast<int>(MaxMonsters) - 20, Aj("tope_monstruos_base") + currlevel * Aj("tope_monstruos_por_piso"));
 }
 
 std::vector<size_t> TiposOleada()
@@ -774,10 +854,10 @@ void AbrirBrecha(Player &player, Piso &piso)
 	if (!pos)
 		return; // sin hueco libre: se vuelve a intentar en el siguiente tick
 	piso.estado = BrechaAbierta;
-	piso.anomalia = currlevel >= 2 && Rnd(100) < 40 ? static_cast<uint8_t>(1 + Rnd(3)) : SinAnomalia;
+	piso.anomalia = currlevel >= 2 && Rnd(100) < Aj("prob_anomalia") ? static_cast<uint8_t>(1 + Rnd(3)) : SinAnomalia;
 	ticksBrecha = 0;
 	invadida = false;
-	brechaEco = LeerEco().hay && eco.nivel >= 3 && Rnd(100) < 35;
+	brechaEco = LeerEco().hay && eco.nivel >= 3 && Rnd(100) < Aj("prob_eco");
 	if (brechaEco)
 		piso.anomalia = SinAnomalia;
 
@@ -1079,6 +1159,8 @@ Rectangle BotonDefinitiva;
 std::vector<Rectangle> zonasCartas;
 std::vector<Rectangle> zonasStats;
 Rectangle zonaListo;
+Rectangle zonaEditar;
+Rectangle zonaActualizar;
 
 Rectangle PanelCentral(const Surface &out, int w, int h)
 {
@@ -1122,24 +1204,36 @@ void DibujarCartas(const Surface &out, std::string_view titulo)
 
 void DibujarStats(const Surface &out)
 {
-	const Rectangle panel = PanelCentral(out, 440, 70 + NumStats * 22);
+	constexpr int Fila = 26; // filas altas: se tocan bien con el dedo
+	const Rectangle panel = PanelCentral(out, 460, 78 + NumStats * Fila);
 	DrawHalfTransparentRectTo(out, panel.position.x, panel.position.y, panel.size.width, panel.size.height);
 	Marco(out, panel, PAL8_YELLOW);
 	Texto(out, StrCat("Estadísticas survivor · Puntos: ", E.puntos), panel.position.x, panel.position.y + 8, panel.size.width, UiFlags::ColorGold | UiFlags::AlignCenter);
 	zonasStats.clear();
 	for (int s = 0; s < NumStats; s++) {
-		const Rectangle r { { panel.position.x + 10, panel.position.y + 30 + s * 22 }, { panel.size.width - 20, 20 } };
+		const Rectangle r { { panel.position.x + 10, panel.position.y + 30 + s * Fila }, { panel.size.width - 20, Fila - 3 } };
 		zonasStats.push_back(r);
 		if (s == seleccion)
 			Marco(out, r, PAL8_YELLOW);
 		const bool lleno = E.stat[s] >= Stats[s].max;
-		Texto(out, StrCat(Stats[s].nombre, " ", E.stat[s], "/", Stats[s].max), r.position.x + 6, r.position.y + 3, 130, UiFlags::ColorWhitegold);
-		Texto(out, Stats[s].efecto, r.position.x + 140, r.position.y + 3, r.size.width - 180, UiFlags::ColorWhite);
-		Texto(out, lleno ? "máx" : (E.puntos > 0 ? "[+]" : ""), r.position.x + r.size.width - 36, r.position.y + 3, 32, UiFlags::ColorGold);
+		Texto(out, StrCat(Stats[s].nombre, " ", E.stat[s], "/", Stats[s].max), r.position.x + 6, r.position.y + 6, 130, UiFlags::ColorWhitegold);
+		Texto(out, Stats[s].efecto, r.position.x + 140, r.position.y + 6, r.size.width - 190, UiFlags::ColorWhite);
+		const Rectangle mas { { r.position.x + r.size.width - 44, r.position.y + 1 }, { 42, r.size.height - 2 } };
+		if (!lleno && E.puntos > 0)
+			Marco(out, mas, PAL8_YELLOW);
+		Texto(out, lleno ? "máx" : (E.puntos > 0 ? "+" : ""), mas.position.x, mas.position.y + 5, mas.size.width, UiFlags::ColorGold | UiFlags::AlignCenter);
 	}
-	zonaListo = { { panel.position.x + panel.size.width / 2 - 50, panel.position.y + panel.size.height - 30 }, { 100, 22 } };
+	zonaListo = { { panel.position.x + panel.size.width / 2 + 10, panel.position.y + panel.size.height - 38 }, { 130, 30 } };
 	Marco(out, zonaListo, seleccion == NumStats ? PAL8_YELLOW : PAL16_GRAY + 8);
-	Texto(out, "Listo", zonaListo.position.x, zonaListo.position.y + 4, zonaListo.size.width, UiFlags::ColorWhitegold | UiFlags::AlignCenter);
+	Texto(out, "Listo", zonaListo.position.x, zonaListo.position.y + 8, zonaListo.size.width, UiFlags::ColorWhitegold | UiFlags::AlignCenter);
+	zonaEditar = { { panel.position.x + panel.size.width / 2 - 150, panel.position.y + panel.size.height - 38 }, { 150, 30 } };
+	Marco(out, zonaEditar, PAL16_GRAY + 8);
+	Texto(out, "Editar interfaz", zonaEditar.position.x, zonaEditar.position.y + 8, zonaEditar.size.width, UiFlags::ColorBlue | UiFlags::AlignCenter);
+#if defined(__ANDROID__) && !defined(TERMUX)
+	zonaActualizar = { { panel.position.x + panel.size.width - 150, panel.position.y + 4 }, { 140, 22 } };
+	Marco(out, zonaActualizar, PAL16_GRAY + 8);
+	Texto(out, "Actualizaciones", zonaActualizar.position.x, zonaActualizar.position.y + 4, zonaActualizar.size.width, UiFlags::ColorBlue | UiFlags::AlignCenter);
+#endif
 }
 
 bool Dentro(Rectangle r, Point p)
@@ -1213,6 +1307,51 @@ void Pixel(const Surface &out, int x, int y, uint8_t color)
 {
 	if (x >= 0 && y >= 0 && x < out.w() && y < out.h())
 		out.SetPixel({ x, y }, color);
+}
+
+bool BotonesTactilesVisibles()
+{
+	return ControlMode == ControlTypes::VirtualGamepad || EditorActivo();
+}
+
+int InicioListaSkills()
+{
+#ifndef USE_SDL1
+	if (ControlMode == ControlTypes::VirtualGamepad) {
+		const Rectangle &menu = VirtualGamepadState.menuPanel.area;
+		if (menu.size.height > 0)
+			return menu.position.y + menu.size.height + 6;
+	}
+#endif
+	return 8;
+}
+
+/** Botones táctiles survivor: definitiva (con su carga) y estadísticas (con los puntos pendientes). */
+void DibujarBotonesTactiles(const Surface &out, const Player &player)
+{
+	if (!BotonesTactilesVisibles() || leveltype == DTYPE_TOWN && !EditorActivo())
+		return;
+	auto boton = [&](PiezaUI pieza, std::string_view arriba, std::string_view abajo, int carga, bool brilla) {
+		const Circle c = InterfazBoton(pieza);
+		if (c.radius <= 0)
+			return;
+		const int lado = 2 * c.radius;
+		const int x = c.position.x - c.radius;
+		const int y = c.position.y - c.radius;
+		if (InterfazAlfa(pieza) >= 200)
+			FillRect(out, x, y, lado, lado, PAL16_GRAY + 14);
+		else
+			DrawHalfTransparentRectTo(out, x, y, lado, lado);
+		if (carga >= 0)
+			FillRect(out, x + 2, y + lado - 6, (lado - 4) * carga / 100, 4, brilla ? PAL8_YELLOW : PAL8_BLUE + 2);
+		Marco(out, { { x, y }, { lado, lado } }, brilla ? PAL8_YELLOW : PAL16_GRAY + 6);
+		const UiFlags color = brilla ? UiFlags::ColorOrange : UiFlags::ColorWhitegold;
+		Texto(out, arriba, x, c.position.y - 13, lado, color | UiFlags::AlignCenter);
+		Texto(out, abajo, x, c.position.y + 1, lado, UiFlags::ColorWhite | UiFlags::AlignCenter);
+	};
+	const bool lista = cargaDefinitiva >= CargaDefinitiva;
+	boton(PiezaUI::Definitiva, lista ? "¡YA!" : "DEF", NombreDefinitiva(player._pClass), 100 * cargaDefinitiva / std::max(1, CargaDefinitiva), lista);
+	boton(PiezaUI::Estadisticas, "STATS", E.puntos > 0 ? StrCat("+", E.puntos) : std::string(), -1, E.puntos > 0);
 }
 
 void DibujarFlecha(const Surface &out, const Player &player, const Piso &piso)
@@ -1391,6 +1530,7 @@ std::expected<void, std::string> SurvivorTiposDeNivel()
 
 void SurvivorAlEntrarNivel()
 {
+	CargarAjustes();
 	deOleada.reset();
 	jefeMonstruo = -1;
 	esperaOleada = 3 * TicksPorSegundo;
@@ -1404,7 +1544,7 @@ void SurvivorAlEntrarNivel()
 	CalcPlrInv(*MyPlayer, true);
 	Piso *piso = PisoActual();
 	if (piso != nullptr && piso->estado == Sobreviviendo)
-		descansoOleada = 3 * TicksPorSegundo; // al llegar: 3 s y empieza la oleada
+		descansoOleada = Aj("inicio_de_piso_s") * TicksPorSegundo + 1; // al llegar: unos segundos y empieza la oleada
 	if (piso != nullptr && piso->estado == BrechaAbierta) {
 		// Volviste a un piso con la brecha abierta: busca al jefe vivo; si ya no está, la brecha se da por cerrada.
 		for (size_t i = 0; i < ActiveMonsterCount; i++) {
@@ -1489,7 +1629,7 @@ void SurvivorTick()
 		if (piso->muertesOleada >= MetaOleada(piso->oleada)) {
 			piso->muertesOleada = 0;
 			if (++piso->oleada < OleadasPorPiso) {
-				descansoOleada = 4 * TicksPorSegundo;
+				descansoOleada = Aj("descanso_entre_oleadas_s") * TicksPorSegundo + 1;
 				Mensaje("Oleada superada. Respira...", UiFlags::ColorGold);
 			}
 			return;
@@ -1527,7 +1667,7 @@ void SurvivorTick()
 
 	// Con el piso limpio ya no salen monstruos: toca seguir la flecha a las escaleras.
 	if (piso->estado != PisoLimpio && --esperaOleada <= 0) {
-		esperaOleada = std::max(10, 40 - currlevel * 2 - piso->oleada * 5);
+		esperaOleada = std::max(Aj("espera_minima_ticks"), Aj("espera_oleada_ticks") - currlevel * Aj("espera_menos_por_piso") - piso->oleada * Aj("espera_menos_por_oleada"));
 		SoltarOleada(player, *piso);
 	}
 }
@@ -1599,7 +1739,7 @@ void SurvivorAlMorirMonstruo(Monster &monster, bool sendmsg)
 		contadorCaliz = 0;
 		CurarPct(player, 8);
 	}
-	if (oleada && Rnd(100) < E.stat[Suerte] * 2)
+	if (oleada && Rnd(100) < E.stat[Suerte] * Aj("suerte_por_punto"))
 		SpawnItem(monster, monster.position.tile, sendmsg);
 }
 
@@ -1609,7 +1749,24 @@ bool SurvivorPermiteBotin(const Monster &monster)
 	const size_t id = monster.getId();
 	if (!SurvivorActivo() || id >= deOleada.size() || !deOleada.test(id))
 		return true;
-	return Rnd(100) < 25;
+	return Rnd(100) < Aj("botin_oleada");
+}
+
+void SurvivorMarcarArranque()
+{
+	const std::string dir = StrCat(paths::PrefPath(), "actualizacion");
+	if (!DirectoryExists(dir.c_str()))
+		return;
+	if (FILE *f = OpenFile(StrCat(dir, DIRECTORY_SEPARATOR_STR, "arranco.txt").c_str(), "wb")) {
+		std::fputs("ok\n", f);
+		std::fclose(f);
+	}
+}
+
+int SurvivorAjuste(std::string_view clave)
+{
+	CargarAjustes();
+	return Aj(clave);
 }
 
 bool SurvivorDefinitiva()
@@ -1682,7 +1839,7 @@ void SurvivorBonosObjetos(const Player &player, int &vida, int &armadura, int &d
 
 bool SurvivorBloqueaJuego()
 {
-	return SurvivorActivo() && ventana != Ventana::Ninguna;
+	return SurvivorActivo() && (ventana != Ventana::Ninguna || EditorActivo());
 }
 
 bool SurvivorUIActiva()
@@ -1727,38 +1884,59 @@ void SurvivorDibujarHUD(const Surface &out)
 		color = UiFlags::ColorGold;
 	}
 	const int ancho = 250;
-	DrawHalfTransparentRectTo(out, 4, 4, ancho, 62);
-	Texto(out, linea1, 10, 8, ancho - 12, color);
+	if (!InterfazOculta(PiezaUI::Hud)) {
+	// El cuadro se dibuja en su propia región para poder moverlo con el editor de interfaz.
+	const Displacement dHud = InterfazDesplazamiento(PiezaUI::Hud);
+	const Point origenHud { std::clamp(dHud.deltaX, 0, std::max(0, out.w() - ancho - 8)), std::clamp(dHud.deltaY, 0, std::max(0, out.h() - 70)) };
+	const Surface hud = out.subregion(origenHud.x, origenHud.y, std::min(ancho + 8, out.w()), std::min(70, out.h()));
+	InterfazRegistrarRect(PiezaUI::Hud, { origenHud + Displacement { 4, 4 }, { ancho, 62 } });
+	DrawHalfTransparentRectTo(hud, 4, 4, ancho, 62);
+	Texto(hud, linea1, 10, 8, ancho - 12, color);
 	if (progreso >= 0) {
 		// Barra de la oleada
-		FillRect(out, 10, 24, ancho - 70, 8, PAL16_GRAY + 12);
-		FillRect(out, 10, 24, (ancho - 70) * progreso / meta, 8, PAL8_RED + 2);
-		Texto(out, StrCat(progreso, "/", meta), ancho - 56, 21, 50, UiFlags::ColorWhite);
+		FillRect(hud, 10, 24, ancho - 70, 8, PAL16_GRAY + 12);
+		FillRect(hud, 10, 24, (ancho - 70) * progreso / meta, 8, PAL8_RED + 2);
+		Texto(hud, StrCat(progreso, "/", meta), ancho - 56, 21, 50, UiFlags::ColorWhite);
 	} else {
-		Texto(out, StrCat("Muertes ", E.muertes, " · Reliquias ", std::popcount(E.reliquias)), 10, 22, ancho - 12, UiFlags::ColorWhite);
+		Texto(hud, StrCat("Muertes ", E.muertes, " · Reliquias ", std::popcount(E.reliquias)), 10, 22, ancho - 12, UiFlags::ColorWhite);
 	}
-	BotonSurvivor = { { 10, 36 }, { ancho - 12, 13 } };
-	Texto(out, E.puntos > 0 ? StrCat("[V] Estadísticas · ", E.puntos, " puntos") : std::string("[V] Estadísticas"), 10, 36, ancho - 12,
+	BotonSurvivor = { origenHud + Displacement { 10, 36 }, { ancho - 12, 13 } };
+	Texto(hud, E.puntos > 0 ? StrCat("[V] Estadísticas · ", E.puntos, " puntos") : std::string("[V] Estadísticas"), 10, 36, ancho - 12,
 	    E.puntos > 0 ? UiFlags::ColorGold : UiFlags::ColorBlue);
 	// Definitiva
-	BotonDefinitiva = { { 10, 50 }, { ancho - 12, 13 } };
-	const bool lista = cargaDefinitiva >= CargaDefinitiva;
-	FillRect(out, 10, 52, 100, 8, PAL16_GRAY + 12);
-	FillRect(out, 10, 52, 100 * cargaDefinitiva / CargaDefinitiva, 8, lista ? PAL8_YELLOW : PAL8_BLUE + 2);
-	Texto(out, StrCat("[E] ", NombreDefinitiva(player._pClass), lista ? " ¡lista!" : ""), 116, 49, ancho - 122, lista ? UiFlags::ColorOrange : UiFlags::ColorWhite);
-
-	// Skills arriba a la derecha
-	int y = 8;
-	for (int s = 0; s < NumSkillsDef; s++) {
-		if (E.nivel[s] == 0)
-			continue;
-		const std::string t = StrCat(E.evo[s] ? Skills[s].evo : Skills[s].nombre, " ", E.nivel[s]);
-		Texto(out, t, out.w() - 184, y, 180, (E.evo[s] ? UiFlags::ColorOrange : UiFlags::ColorWhitegold) | UiFlags::AlignRight);
-		y += 14;
+	BotonDefinitiva = { origenHud + Displacement { 10, 50 }, { ancho - 12, 13 } };
+	FillRect(hud, 10, 52, 100, 8, PAL16_GRAY + 12);
+	FillRect(hud, 10, 52, 100 * cargaDefinitiva / CargaDefinitiva, 8, cargaDefinitiva >= CargaDefinitiva ? PAL8_YELLOW : PAL8_BLUE + 2);
+	Texto(hud, StrCat("[E] ", NombreDefinitiva(player._pClass), cargaDefinitiva >= CargaDefinitiva ? " ¡lista!" : ""), 116, 49, ancho - 122,
+	    cargaDefinitiva >= CargaDefinitiva ? UiFlags::ColorOrange : UiFlags::ColorWhite);
+	} else {
+		InterfazRegistrarRect(PiezaUI::Hud, {});
+		BotonSurvivor = {};
+		BotonDefinitiva = {};
 	}
-	for (int i = 0; i < E.numSinergias; i++) {
-		Texto(out, NombreSinergia(E.sinergias[i].a, E.sinergias[i].b), out.w() - 184, y, 180, UiFlags::ColorBlue | UiFlags::AlignRight);
-		y += 14;
+
+	DibujarBotonesTactiles(out, player);
+
+	// Skills arriba a la derecha (en móvil, debajo de los botones del menú táctil)
+	if (!InterfazOculta(PiezaUI::Skills)) {
+		const Displacement d = InterfazDesplazamiento(PiezaUI::Skills);
+		const int x = std::clamp(out.w() - 184 + d.deltaX, 0, std::max(0, out.w() - 184));
+		const int y0 = std::clamp(InicioListaSkills() + d.deltaY, 0, std::max(0, out.h() - 20));
+		int y = y0;
+		for (int s = 0; s < NumSkillsDef; s++) {
+			if (E.nivel[s] == 0)
+				continue;
+			const std::string t = StrCat(E.evo[s] ? Skills[s].evo : Skills[s].nombre, " ", E.nivel[s]);
+			Texto(out, t, x, y, 180, (E.evo[s] ? UiFlags::ColorOrange : UiFlags::ColorWhitegold) | UiFlags::AlignRight);
+			y += 14;
+		}
+		for (int i = 0; i < E.numSinergias; i++) {
+			Texto(out, NombreSinergia(E.sinergias[i].a, E.sinergias[i].b), x, y, 180, UiFlags::ColorBlue | UiFlags::AlignRight);
+			y += 14;
+		}
+		InterfazRegistrarRect(PiezaUI::Skills, { { x, y0 }, { 184, std::max(14, y - y0) } });
+	} else {
+		InterfazRegistrarRect(PiezaUI::Skills, {});
 	}
 
 	if (ventana != Ventana::Ninguna)
@@ -1776,6 +1954,10 @@ void SurvivorDibujarVentana(const Surface &out)
 {
 	if (!SurvivorUIActiva())
 		return;
+	if (EditorActivo()) {
+		EditorDibujar(out);
+		return;
+	}
 	switch (ventana) {
 	case Ventana::Cartas:
 		DibujarCartas(out, StrCat("Nivel ", MyPlayer->getCharacterLevel(), " · Elige una skill"));
@@ -1791,10 +1973,30 @@ void SurvivorDibujarVentana(const Surface &out)
 	}
 }
 
+bool SurvivorUIPuntero(int tipo, Point posicion)
+{
+	return SurvivorActivo() && EditorPuntero(tipo, posicion);
+}
+
 bool SurvivorUIClick(Point posicion)
 {
 	if (!SurvivorActivo() || !gbRunGame)
 		return false;
+	if (EditorActivo())
+		return EditorPuntero(0, posicion);
+	if (ventana == Ventana::Ninguna && BotonesTactilesVisibles()) {
+		const Circle def = InterfazBoton(PiezaUI::Definitiva);
+		const Circle est = InterfazBoton(PiezaUI::Estadisticas);
+		if (def.radius > 0 && def.contains(posicion)) {
+			LanzarDefinitiva(*MyPlayer);
+			return true;
+		}
+		if (est.radius > 0 && est.contains(posicion)) {
+			ventana = Ventana::Stats;
+			seleccion = 0;
+			return true;
+		}
+	}
 	if (ventana == Ventana::Ninguna) {
 		if (Dentro(BotonSurvivor, posicion)) {
 			ventana = Ventana::Stats;
@@ -1813,6 +2015,14 @@ bool SurvivorUIClick(Point posicion)
 			}
 		if (Dentro(zonaListo, posicion))
 			ventana = Ventana::Ninguna;
+		if (Dentro(zonaEditar, posicion)) {
+			ventana = Ventana::Ninguna;
+			EditorAbrir();
+		}
+#if defined(__ANDROID__) && !defined(TERMUX)
+		if (Dentro(zonaActualizar, posicion))
+			AndroidBuscarActualizaciones();
+#endif
 		return true;
 	}
 	for (int i = 0; i < static_cast<int>(zonasCartas.size()); i++)
@@ -1850,6 +2060,11 @@ bool SurvivorUITecla(int tecla)
 {
 	if (!SurvivorActivo())
 		return false;
+	if (EditorActivo()) {
+		if (tecla == SDLK_ESCAPE || tecla == SDLK_RETURN)
+			EditorCerrar();
+		return true;
+	}
 	if (ventana == Ventana::Ninguna) {
 		if (tecla == SDLK_V) {
 			ventana = Ventana::Stats;
